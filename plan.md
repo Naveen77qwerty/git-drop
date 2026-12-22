@@ -138,10 +138,10 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Files:** Create `internal/cli/errors.go`, add tests.
 
-- [ ] Define typed/sentinel errors for usage, config/state, unsupported workflow, Git command failure, safety refusal, and recovery required.
-- [ ] Map only usage errors to Cobra's usage output; keep normal operational failures concise and include actionable context.
-- [ ] Reserve nonzero exit status for command failure, and avoid printing the same error in both Cobra and `main`.
-- [ ] Test error classification and output formatting.
+- [x] Define typed/sentinel errors for usage, config/state, unsupported workflow, Git command failure, safety refusal, and recovery required.
+- [x] Map only usage errors to Cobra's usage output; keep normal operational failures concise and include actionable context.
+- [x] Reserve nonzero exit status for command failure, and avoid printing the same error in both Cobra and `main`.
+- [x] Test error classification and output formatting.
 
 **Acceptance:** callers and shell scripts can rely on successful commands returning zero and all rejected operations returning nonzero with a useful message.
 

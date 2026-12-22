@@ -60,6 +60,9 @@ func TestUnknownCommandReturnsError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for an unknown command")
 	}
+	if KindOf(err) != KindUsage {
+		t.Errorf("unknown command kind = %v, want KindUsage", KindOf(err))
+	}
 }
 
 func TestRuntimeErrorDoesNotPrintUsage(t *testing.T) {

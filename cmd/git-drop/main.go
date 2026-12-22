@@ -2,7 +2,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/Naveen77qwerty/git-drop/internal/cli"
@@ -18,8 +17,5 @@ func main() {
 		Err:     os.Stderr,
 		Version: version,
 	})
-	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "git-drop:", err)
-		os.Exit(1)
-	}
+	os.Exit(cli.Execute(root, os.Stderr))
 }

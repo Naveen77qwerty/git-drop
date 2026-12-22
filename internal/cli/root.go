@@ -51,9 +51,12 @@ from being pushed early.
 
 Git runs this executable as a subcommand, so "git drop <command>" and
 "git-drop <command>" are equivalent.`,
+		Args:          rejectUnknownCommand,
+		RunE:          func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.SetFlagErrorFunc(flagError)
 	root.SetIn(opts.In)
 	root.SetOut(opts.Out)
 	root.SetErr(opts.Err)
@@ -66,7 +69,7 @@ func newVersionCommand(opts Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print the git-drop version",
-		Args:  cobra.NoArgs,
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "git-drop %s\n", opts.Version)
 			return err
