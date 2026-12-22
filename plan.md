@@ -40,6 +40,66 @@ Nothing on a powered-off machine can run, but nothing needs to: every commit is 
 - **Servers:** the same one-shot command suits an always-on machine. A server can hold a private staging remote that receives future-dated commits, with a cron or timer job running `gitdrop push --all-due` towards GitHub when each commit is due. State is plain local files, so this needs no extra component. It is a later, optional phase.
 - **Assumption to verify with the test account:** GitHub places a commit on the contribution graph by its own timestamp, not by when it was pushed. Both dates carry the same time, so it does not matter which one GitHub reads.
 
+## Git command review (postponed: decide as each command comes up)
+
+gitdrop is meant to behave like Git for **every** Git command, with time handled where it matters. That is too many commands to decide at once, so for now everything gitdrop does not own passes straight through to Git. Each command is taken up when it is needed.
+
+### Process for each command
+
+1. Classify it: does it create commits, rewrite history, move refs, or talk to a remote?
+2. Check it against the decisions below and write down any collision before coding.
+3. Decide, record the result in this section, add tests, and update the README table.
+
+### Command families and their status
+
+| Family | Examples | Today | What to settle later |
+|---|---|---|---|
+| Read-only | `log`, `show`, `diff`, `status`, `blame`, `grep`, `ls-files` | pass-through | nothing expected |
+| Working tree and index | `add`, `rm`, `mv`, `restore`, `clean`, `stash` | pass-through | nothing expected (stash commits are not on branches, so they are not counted) |
+| Refs and branches | `branch`, `switch`, `checkout`, `tag`, `worktree` | pass-through | `branch -D` removes commits from the count; tags can make a future commit pushable |
+| Make commits | `merge`, `cherry-pick`, `revert`, `am`, `pull`, `commit-tree` | pass-through | scheduling (dates, cap) for each; see Milestone 10 |
+| Rewrite history | `reset`, `rebase`, `commit --amend`, `filter-branch`/`filter-repo`, `replace` | pass-through (`--amend` through `gitdrop commit` is decided) | dates after rewriting, stale ledger entries, forced marks that follow a commit to its new ID |
+| Remote | `fetch`, `pull`, `push`, `clone`, `remote`, `bundle`, `send-pack` | pass-through except `push` (reserved) | the push guard must cover every way commits leave the machine; remote conflicts |
+| Plumbing | `update-ref`, `hash-object`, `fast-import`, `mktag` | pass-through | can create commits with any date; judged by the push guard like any other |
+| Config and aliases | `config`, `alias.*` | pass-through | aliases that expand to `commit` or `push` bypass gitdrop |
+
+### Decisions to re-check whenever a command is taken up
+
+- **D1 Counting is derived from the repository** (author date, current user's email, non-merge, `--branches --remotes`, exempt `fixup!`/`squash!`/`amend!`, forced commits excluded).
+- **D2 Both dates are set to the scheduled time at creation; the push guard uses the later of the two.**
+- **D3 Names gitdrop owns never fall through to Git, and git's global options before them are refused.**
+- **D4 Everything else is a pure pass-through with no gitdrop bookkeeping.**
+- **D5 Past dates and times are refused; a full day overflows to the next day with room; an explicit full day is refused, never moved.**
+- **D6 `--amend` keeps dates and never changes the count; `-C/-c` take the scheduled dates; `fixup!`/`squash!` are exempt from the cap.**
+- **D7 Limits are per repository (not per branch), days are UTC, overflow slots are one hour apart from 00:00 UTC.**
+- **D8 gitdrop's own commands need a named branch, no linked worktree, at least one commit, no merge/rebase/cherry-pick/revert in progress.**
+- **D9 Only a `pre-push` hook is installed; hooks can be bypassed.**
+- **D10 gitdrop never rewrites history by itself.**
+- **D11 `gitdrop commit` reserves, releases the lock, runs `git commit`, then finalizes; a crash is recovered from the reservation record.**
+- **D12 Commits carry their final dates, so a powered-off machine only has to catch up on pushing.**
+
+### Collisions already spotted (not yet decided)
+
+1. **D8 vs allowing `--amend`.** The usual moment to amend is a `rebase -i` `edit`/`reword` stop, but a rebase in progress makes gitdrop refuse. Likely fix: allow `--amend` and `--fixup` (they add no net commit) during a rebase. Git itself refuses `--amend` in the middle of a merge, so only the rebase case matters.
+2. **D8 vs a brand-new repository.** The first commit is refused (no commits yet), so the user must make it with `gitdrop git commit`. Probably relax once root commits are tested.
+3. **D1/D7 vs the user's local calendar.** Days are UTC. For a user at UTC+5:30, "today" in gitdrop ends at 05:30 local time, so a day can look full when the user thinks it is a new day. Needs a decision (a display timezone, or counting in a configured timezone).
+4. **D1 vs history commands that copy commits.** `cherry-pick`, `am` and `rebase --onto` can duplicate or re-date commits, so a day's count can change after the fact, including for future days.
+5. **D1 (forced marks) vs anything that gives a commit a new ID.** The "forced" mark is stored by commit ID, so after an amend or rebase the exemption is lost and the day looks over its limit. Candidate fix: store the mark in a git note that Git copies on rewrite (`notes.rewriteRef`).
+6. **D3 vs aliases.** `git config alias.ci commit` makes `gitdrop ci` run plain `git commit`; `help.autocorrect` can turn a typo into `commit` or `push`. Candidate fix: resolve aliases before routing.
+7. **D3 vs the user's own external commands.** Tools such as git-extras provide `git setup`, so reserving `setup` hides them. The `gitdrop git <args>` escape hatch is therefore required, not optional, once the first reserved command is built.
+8. **D2/D9 vs other ways to push.** `git push --no-verify`, tags that point at future commits, `--mirror`, IDEs and libraries that do not run hooks, another clone of the same repository. The guard can only ever be a safety net.
+
+### Kinds of error these interactions can cause
+
+1. **Wrong count (cap too tight or too loose):** other emails or identities, duplicated commits from `cherry-pick`/`am`, a forced mark lost on rewrite, deleted branches, a shallow clone, commits another clone has not fetched yet.
+2. **A future commit escapes:** hook bypassed, tag or mirror push, a client that does not run hooks, a rewritten commit with a "now" committer date and a future author date if the guard only looked at one date.
+3. **Scheduling skipped by accident:** aliases, autocorrect, IDEs calling plain `git commit`, a user aliasing `git` to `gitdrop` while scripts call `git` underneath.
+4. **Stale state:** ledger entries for commits that were amended or reset away; a reservation left by a killed process (and a reused process ID making it look alive); a per-repository limit lost when the directory is renamed or moved (limits are keyed by path).
+5. **Refusals that surprise:** unsupported states (no commits yet, detached HEAD, linked worktree, rebase in progress) block gitdrop's own commands while plain Git would proceed.
+6. **Date confusion:** UTC days against the local calendar; after a plain `rebase`, author and committer dates differ, so a site may show either; amending an already-pushed commit needs a force push, which gitdrop refuses.
+7. **Race and recovery noise:** another commit lands between reservation and finalize (an IDE auto-commit, a second terminal), so the "expected HEAD" check fails although nothing is wrong.
+8. **Wrapper hazards:** if `git` is itself a wrapper that calls `gitdrop`, the two recurse (needs an environment guard); a pager or editor signal must reach Git, not the wrapper (handled in `RunInteractive`).
+
 ## Global Constraints
 
 - The first release is Linux-first, local-first, and does not require GitHub authentication or a hosted service.
