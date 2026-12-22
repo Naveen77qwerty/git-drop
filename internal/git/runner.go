@@ -24,6 +24,11 @@ type Runner struct {
 	Executable string
 }
 
+// trace makes every Run log its arguments and duration to stderr. It is set by
+// GITDROP_TRACE=1 and exists for debugging; arguments can contain remote URLs,
+// so it is never on by default.
+var trace = os.Getenv("GITDROP_TRACE") == "1"
+
 // NewRunner returns a Runner that uses "git" from PATH.
 func NewRunner() *Runner { return &Runner{Executable: "git"} }
 
@@ -63,6 +68,12 @@ func (e *CommandError) Error() string {
 // parseable, untranslated form. No -c options are added and no Git
 // configuration is changed.
 func (r *Runner) Run(ctx context.Context, dir string, args ...string) (Result, error) {
+	return r.RunEnv(ctx, dir, nil, args...)
+}
+
+// RunEnv is Run with extra environment variables (for example commit dates or
+// identities for commit-tree). Later entries override inherited ones.
+func (r *Runner) RunEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (Result, error) {
 	sub := subcommand(args)
 	if dir == "" {
 		return Result{ExitCode: -1}, fmt.Errorf("git %s: a working directory is required", sub)
@@ -70,8 +81,12 @@ func (r *Runner) Run(ctx context.Context, dir string, args ...string) (Result, e
 
 	cmd := exec.CommandContext(ctx, r.Executable, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Env = append(append(os.Environ(), "LC_ALL=C"), extraEnv...)
 	cmd.WaitDelay = 2 * time.Second
+	if trace {
+		start := time.Now()
+		defer func() { fmt.Fprintf(os.Stderr, "gitdrop trace: git %s (%s)\n", strings.Join(args, " "), time.Since(start).Round(time.Millisecond)) }()
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 

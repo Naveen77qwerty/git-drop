@@ -63,7 +63,7 @@ func TestNormalRepository(t *testing.T) {
 		t.Errorf("HooksPath = %q", repo.HooksPath)
 	}
 	if repo.Merging || repo.Rebasing || repo.CherryPicking || repo.Reverting || repo.Sequencer ||
-		repo.UnmergedIndex || repo.Staged || repo.Unstaged || repo.Untracked {
+		repo.UnmergedIndex || repo.Staged || repo.Unstaged {
 		t.Errorf("a clean repo has no state flags: %+v", repo)
 	}
 	if err := repo.CheckSupported(); err != nil {
@@ -266,30 +266,32 @@ func TestWorkingTreeFlags(t *testing.T) {
 	r.CommitFile("tracked.txt", "v1\n", "first")
 	r.CommitFile("renamed-from.txt", "x\n", "second")
 
-	if repo := discover(t, r.Dir); repo.Staged || repo.Unstaged || repo.Untracked {
+	if repo := discover(t, r.Dir); repo.Staged || repo.Unstaged {
 		t.Fatalf("clean repo flagged: %+v", repo)
 	}
 
+	// Untracked files are not scanned (status -uno keeps discovery fast on
+	// large trees), so they flag nothing.
 	r.Write("untracked.txt", "u\n")
-	if repo := discover(t, r.Dir); !repo.Untracked || repo.Staged || repo.Unstaged {
+	if repo := discover(t, r.Dir); repo.Staged || repo.Unstaged {
 		t.Errorf("untracked only: %+v", repo)
 	}
 	os.Remove(filepath.Join(r.Dir, "untracked.txt"))
 
 	r.Write("tracked.txt", "v2\n")
-	if repo := discover(t, r.Dir); !repo.Unstaged || repo.Staged || repo.Untracked {
+	if repo := discover(t, r.Dir); !repo.Unstaged || repo.Staged {
 		t.Errorf("unstaged only: %+v", repo)
 	}
 
 	r.Git("add", "tracked.txt")
-	if repo := discover(t, r.Dir); !repo.Staged || repo.Unstaged || repo.Untracked {
+	if repo := discover(t, r.Dir); !repo.Staged || repo.Unstaged {
 		t.Errorf("staged only: %+v", repo)
 	}
 
 	// A staged rename carries a second path in the porcelain stream; it must
-	// not be mistaken for an untracked file.
+	// not be read as a record of its own.
 	r.Git("mv", "renamed-from.txt", "renamed-to.txt")
-	if repo := discover(t, r.Dir); !repo.Staged || repo.Untracked {
+	if repo := discover(t, r.Dir); !repo.Staged || repo.Unstaged {
 		t.Errorf("after staged rename: %+v", repo)
 	}
 	if err := discover(t, r.Dir).CheckSupported(); err != nil {

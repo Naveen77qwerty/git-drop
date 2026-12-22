@@ -61,12 +61,17 @@ func UpstreamOf(ctx context.Context, runner *Runner, dir, branch string) (Upstre
 	return Upstream{}, fmt.Errorf("%w: %s", ErrNoUpstream, branch)
 }
 
-// TrackingRefs returns the local remote-tracking refs of one remote as
-// full ref name to object ID, without fetching. It is empty if the remote has
-// never been fetched. Symbolic refs such as refs/remotes/origin/HEAD are omitted.
+// TrackingRefs returns the local remote-tracking refs of one remote (all
+// remotes when remote is empty) as full ref name to object ID, without
+// fetching. It is empty if the remote has never been fetched. Symbolic refs
+// such as refs/remotes/origin/HEAD are omitted.
 func TrackingRefs(ctx context.Context, runner *Runner, dir, remote string) (map[string]string, error) {
 	const format = "%(refname)%00%(objectname)%00%(symref)"
-	res, err := runner.Run(ctx, dir, "for-each-ref", "--format="+format, "refs/remotes/"+remote+"/")
+	prefix := "refs/remotes/"
+	if remote != "" {
+		prefix += remote + "/"
+	}
+	res, err := runner.Run(ctx, dir, "for-each-ref", "--format="+format, prefix)
 	if err != nil {
 		return nil, err
 	}

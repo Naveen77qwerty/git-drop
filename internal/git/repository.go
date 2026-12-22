@@ -39,9 +39,8 @@ type Repository struct {
 	Sequencer     bool // a multi-commit cherry-pick or revert is queued
 	UnmergedIndex bool
 
-	Staged    bool // changes in the index
-	Unstaged  bool // tracked files modified in the working tree
-	Untracked bool
+	Staged   bool // changes in the index
+	Unstaged bool // tracked files modified in the working tree
 }
 
 // UnsupportedError lists why a repository is outside what gitdrop supports.
@@ -168,7 +167,7 @@ func readIndexState(ctx context.Context, runner *Runner, cwd string, repo *Repos
 
 	// --no-optional-locks stops status from opportunistically rewriting the
 	// index, keeping detection read-only.
-	status, err := runner.Run(ctx, cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+	status, err := runner.Run(ctx, cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no")
 	if err != nil {
 		return err
 	}
@@ -187,10 +186,7 @@ func parseStatus(out []byte, repo *Repository) {
 		}
 		x, y := f[0], f[1]
 		switch {
-		case x == '?' && y == '?':
-			repo.Untracked = true
-			continue
-		case x == '!' && y == '!':
+		case x == '?' && y == '?', x == '!' && y == '!':
 			continue
 		}
 		if x != ' ' {

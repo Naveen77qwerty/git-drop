@@ -28,13 +28,28 @@ type Commit struct {
 	Committer     Identity
 	CommitterDate time.Time // keeps the commit's recorded UTC offset
 	Subject       string
+	// MappedEmail is the author email after .mailmap (%aE), used to decide
+	// whether a commit is the current user's.
+	MappedEmail string
+}
+
+// Latest returns the later of the author and committer dates: the moment from
+// which the commit may be pushed.
+func (c Commit) Latest() time.Time {
+	if c.CommitterDate.After(c.AuthorDate) {
+		return c.CommitterDate
+	}
+	return c.AuthorDate
 }
 
 // commitFormat is NUL-delimited so no field value can be confused with a
 // separator. Raw dates ("<unix-seconds> <+hhmm>") reproduce the stored
-// timestamp and offset exactly. %an/%ae are the stored identities (they do
-// not apply .mailmap).
-const commitFormat = "%H%x00%P%x00%T%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%s"
+// timestamp and offset exactly. %an/%ae are the stored identities; %aE is the
+// author email after .mailmap.
+const commitFormat = "%H%x00%P%x00%T%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%s%x00%aE"
+
+// commitFields is the number of NUL-separated fields commitFormat produces.
+const commitFields = 11
 
 // ReadCommit returns the metadata of the commit named by rev (a commit ID,
 // branch, tag or other revision). A value that could be read as an option is
@@ -85,8 +100,11 @@ func isUnknownRevision(err error) bool {
 }
 
 func parseCommit(out string) (Commit, error) {
-	f := strings.Split(out, "\x00")
-	if len(f) != 10 {
+	return parseFields(strings.Split(out, "\x00"))
+}
+
+func parseFields(f []string) (Commit, error) {
+	if len(f) != commitFields {
 		return Commit{}, fmt.Errorf("git log: unexpected commit format (%d fields)", len(f))
 	}
 	authorDate, err := parseRawDate(f[5])
@@ -105,6 +123,7 @@ func parseCommit(out string) (Commit, error) {
 		Committer:     Identity{Name: f[6], Email: f[7]},
 		CommitterDate: committerDate,
 		Subject:       f[9],
+		MappedEmail:   f[10],
 	}
 	if f[1] != "" {
 		c.Parents = strings.Split(f[1], " ")

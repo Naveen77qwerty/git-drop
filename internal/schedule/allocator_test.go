@@ -477,3 +477,92 @@ func TestInvariantNoDayExceedsTheLimit(t *testing.T) {
 		}
 	}
 }
+
+func notBefore(t time.Time) func(*CommitRequest) { return func(r *CommitRequest) { r.NotBefore = t } }
+
+func TestParentLaterTodayIsTheFloor(t *testing.T) {
+	parent := now.Add(2 * time.Hour)
+	a := mustAllocate(t, req(notBefore(parent.Add(time.Second))), nil, policy)
+	if !a.ScheduledAt.Equal(parent.Add(time.Second)) || a.Reason != ReasonAfterParent || !a.SetDates {
+		t.Errorf("allocation = %+v", a)
+	}
+}
+
+func TestParentInThePastChangesNothing(t *testing.T) {
+	a := mustAllocate(t, req(notBefore(now.Add(-time.Hour))), nil, policy)
+	if !a.ScheduledAt.Equal(now) || a.Reason != ReasonNow {
+		t.Errorf("allocation = %+v", a)
+	}
+}
+
+func TestParentOnALaterDayTakesTheNextSlotAfterIt(t *testing.T) {
+	tomorrow := dayStart(now).AddDate(0, 0, 1)
+	parent := tomorrow.Add(3 * time.Hour) // scheduled tomorrow 03:00
+	items := []LedgerItem{item("r", parent, StatusCommitted)}
+	a := mustAllocate(t, req(notBefore(parent.Add(time.Second))), items, policy)
+	if want := tomorrow.Add(4 * time.Hour); !a.ScheduledAt.Equal(want) || a.Reason != ReasonAfterParent {
+		t.Errorf("allocation = %+v, want %v", a, want)
+	}
+}
+
+func TestParentLateInTheDayMovesToTheNextDay(t *testing.T) {
+	tomorrow := dayStart(now).AddDate(0, 0, 1)
+	parent := tomorrow.Add(23*time.Hour + 30*time.Minute)
+	a := mustAllocate(t, req(notBefore(parent.Add(time.Second))), nil, policy)
+	if want := tomorrow.AddDate(0, 0, 1); !a.ScheduledAt.Equal(want) || a.Reason != ReasonOverflow {
+		t.Errorf("allocation = %+v, want %v", a, want)
+	}
+}
+
+func TestParentOnAFullDayMovesToTheNextDayWithRoom(t *testing.T) {
+	tomorrow := dayStart(now).AddDate(0, 0, 1)
+	items := fill(20, tomorrow.Add(time.Hour))
+	a := mustAllocate(t, req(notBefore(tomorrow.Add(time.Hour+time.Second))), items, policy)
+	if want := tomorrow.AddDate(0, 0, 1); !a.ScheduledAt.Equal(want) || a.Reason != ReasonOverflow {
+		t.Errorf("allocation = %+v, want %v", a, want)
+	}
+}
+
+func TestForceStaysOnTheParentsDay(t *testing.T) {
+	tomorrow := dayStart(now).AddDate(0, 0, 1)
+	items := fill(20, tomorrow)
+	a := mustAllocate(t, req(forced, notBefore(tomorrow.Add(time.Second))), items, policy)
+	if want := tomorrow.Add(time.Hour); !a.ScheduledAt.Equal(want) || !a.Bypassed {
+		t.Errorf("allocation = %+v, want %v", a, want)
+	}
+}
+
+func TestRequestedBeforeTheParentIsRefused(t *testing.T) {
+	tomorrow := dayStart(now).AddDate(0, 0, 1)
+	floor := tomorrow.Add(5*time.Hour + time.Second)
+	if _, err := Allocate(req(onDate(dayStart(now)), notBefore(floor)), nil, policy); !errors.Is(err, ErrBeforeParent) {
+		t.Errorf("date before the parent's day: %v", err)
+	}
+	if _, err := Allocate(req(onDate(tomorrow), atTime(2*time.Hour), notBefore(floor)), nil, policy); !errors.Is(err, ErrBeforeParent) {
+		t.Errorf("time before the parent: %v", err)
+	}
+	a := mustAllocate(t, req(onDate(tomorrow), notBefore(floor)), nil, policy)
+	if want := tomorrow.Add(6 * time.Hour); !a.ScheduledAt.Equal(want) || a.Reason != ReasonRequested {
+		t.Errorf("date-only on the parent's day = %+v, want %v", a, want)
+	}
+	a = mustAllocate(t, req(onDate(tomorrow), atTime(7*time.Hour), notBefore(floor)), nil, policy)
+	if want := tomorrow.Add(7 * time.Hour); !a.ScheduledAt.Equal(want) {
+		t.Errorf("exact time after the parent = %+v", a)
+	}
+}
+
+func TestRequestedTodayKeepsTheParentFloor(t *testing.T) {
+	floor := now.Add(10 * time.Minute)
+	a := mustAllocate(t, req(onDate(dayStart(now)), notBefore(floor)), nil, policy)
+	if !a.ScheduledAt.Equal(floor) {
+		t.Errorf("allocation = %+v, want %v", a, floor)
+	}
+}
+
+func TestSubSecondFloorRoundsUp(t *testing.T) {
+	floor := now.Add(time.Hour + 300*time.Millisecond)
+	a := mustAllocate(t, req(notBefore(floor)), nil, policy)
+	if want := now.Add(time.Hour + time.Second); !a.ScheduledAt.Equal(want) {
+		t.Errorf("allocation = %+v, want %v", a, want)
+	}
+}

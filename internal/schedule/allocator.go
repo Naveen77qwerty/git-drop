@@ -13,44 +13,74 @@ import "time"
 // exactly or refused. A full day is a *DayFullError, never silently moved, and
 // dates and times already past are ErrPast. Force skips the capacity check for
 // that one commit and reports Bypassed when the day was already full.
+//
+// NotBefore moves "now" forward to the parent's time: a natural commit on top
+// of a commit scheduled for later today keeps that later time; on top of one
+// scheduled for a later day it takes that day's first free slot after the
+// parent. Explicit dates or times before NotBefore are ErrBeforeParent.
 func Allocate(req CommitRequest, items []LedgerItem, p Policy) (Allocation, error) {
 	if err := validate(req, p); err != nil {
 		return Allocation{}, err
 	}
 	now := req.Now.UTC().Truncate(time.Second)
 	today := dayStart(now)
+	floor := ceilSecond(req.NotBefore.UTC())
+	start := now
+	if floor.After(start) {
+		start = floor
+	}
 	occ := newOccupancy(items, req.RepositoryID)
 
 	if req.Date == nil {
-		return allocateNatural(req, p, occ, now, today)
+		return allocateNatural(req, p, occ, now, today, start)
 	}
-	return allocateRequested(req, p, occ, now, today)
+	return allocateRequested(req, p, occ, now, today, floor, start)
 }
 
-func allocateNatural(req CommitRequest, p Policy, occ occupancy, now, today time.Time) (Allocation, error) {
-	full := occ.count(today) >= p.Limit
-	if !full || req.Force {
-		return finish(req, p, occ, now, today, ReasonNow, now, full), nil
+func allocateNatural(req CommitRequest, p Policy, occ occupancy, now, today, start time.Time) (Allocation, error) {
+	first := dayStart(start)
+	if first.Equal(today) {
+		full := occ.count(today) >= p.Limit
+		if !full || req.Force {
+			reason := ReasonNow
+			if start.After(now) {
+				reason = ReasonAfterParent
+			}
+			return finish(req, p, occ, now, today, reason, start, full), nil
+		}
+		first = today.AddDate(0, 0, 1)
 	}
-	d := today
-	for i := 0; i < MaxSearchDays; i++ {
-		d = d.AddDate(0, 0, 1)
-		if occ.count(d) >= p.Limit {
+	// From here on every candidate day is after today: spread-out slots, the
+	// first at or after start.
+	for i, d := 0, first; i < MaxSearchDays; i, d = i+1, d.AddDate(0, 0, 1) {
+		full := occ.count(d) >= p.Limit
+		forcedHere := req.Force && d.Equal(dayStart(start))
+		if full && !forcedHere {
 			continue
 		}
-		at, err := firstFreeSlot(d, p, occ)
+		at, err := firstFreeSlotFrom(d, start, p, occ)
 		if err != nil {
+			if d.Equal(dayStart(start)) && start.After(d) {
+				continue // no slot left after the parent on its day; try the next
+			}
 			return Allocation{}, err
 		}
-		return finish(req, p, occ, now, d, ReasonOverflow, at, false), nil
+		reason := ReasonOverflow
+		if d.Equal(dayStart(start)) && start.After(now) && !dayStart(now).Equal(d) {
+			reason = ReasonAfterParent
+		}
+		return finish(req, p, occ, now, d, reason, at, full), nil
 	}
 	return Allocation{}, ErrHorizon
 }
 
-func allocateRequested(req CommitRequest, p Policy, occ occupancy, now, today time.Time) (Allocation, error) {
+func allocateRequested(req CommitRequest, p Policy, occ occupancy, now, today, floor, start time.Time) (Allocation, error) {
 	d := dayStart(*req.Date)
 	if d.Before(today) {
 		return Allocation{}, pastDate(d)
+	}
+	if !floor.IsZero() && d.Before(dayStart(floor)) {
+		return Allocation{}, beforeParent(d, floor)
 	}
 	full := occ.count(d) >= p.Limit
 	if full && !req.Force {
@@ -64,11 +94,14 @@ func allocateRequested(req CommitRequest, p Policy, occ occupancy, now, today ti
 		if at.Before(now) {
 			return Allocation{}, pastTime(at)
 		}
-	case d.Equal(today):
-		at = now // today without a time: keep the real time
+		if at.Before(floor) {
+			return Allocation{}, beforeParent(at, floor)
+		}
+	case d.Equal(today) && d.Equal(dayStart(start)):
+		at = start // today without a time: keep the real time (or the parent's)
 	default:
 		var err error
-		if at, err = firstFreeSlot(d, p, occ); err != nil {
+		if at, err = firstFreeSlotFrom(d, start, p, occ); err != nil {
 			return Allocation{}, err
 		}
 	}
@@ -93,16 +126,31 @@ func finish(req CommitRequest, p Policy, occ occupancy, now, d time.Time, reason
 	}
 }
 
-// firstFreeSlot returns the earliest spread-out slot on day d that no entry
-// occupies: d, d+spacing, d+2*spacing, ...
-func firstFreeSlot(d time.Time, p Policy, occ occupancy) (time.Time, error) {
+// firstFreeSlotFrom returns the earliest spread-out slot on day d (d,
+// d+spacing, d+2*spacing, ...) that is not before start and that no entry
+// occupies.
+func firstFreeSlotFrom(d, start time.Time, p Policy, occ occupancy) (time.Time, error) {
 	step := p.spacing()
 	for t := d; t.Before(d.Add(day)); t = t.Add(step) {
+		if t.Before(start) {
+			continue
+		}
 		if _, taken := occ.used[t]; !taken {
 			return t, nil
 		}
 	}
 	return time.Time{}, ErrNoSlot
+}
+
+// ceilSecond rounds t up to a whole second (zero stays zero).
+func ceilSecond(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	if r := t.Truncate(time.Second); r.Before(t) {
+		return r.Add(time.Second)
+	}
+	return t
 }
 
 // spacing is the configured gap, shortened so that Limit commits fit in a day,

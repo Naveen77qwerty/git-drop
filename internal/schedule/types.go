@@ -71,6 +71,12 @@ type CommitRequest struct {
 	At *time.Duration
 	// Force allows exceeding the daily limit for this one commit.
 	Force bool
+	// NotBefore, when set, is the earliest instant the commit may have:
+	// normally one second after the commit it builds on. A branch's commits
+	// are released in order (first in, first out), so a child scheduled before
+	// its parent could never leave earlier anyway; the floor keeps the dates
+	// honest. Zero means no constraint.
+	NotBefore time.Time
 }
 
 // Reason says why a timestamp was chosen.
@@ -85,6 +91,9 @@ const (
 	ReasonOverflow Reason = "overflow"
 	// ReasonRequested: the user chose the date (and possibly the time).
 	ReasonRequested Reason = "requested"
+	// ReasonAfterParent: the commit builds on one scheduled later than now,
+	// so it was placed after that commit (FIFO order).
+	ReasonAfterParent Reason = "after-parent"
 )
 
 // Allocation is the scheduler's answer. The caller persists it.
@@ -118,6 +127,9 @@ var (
 	ErrNoSlot = errors.New("no free time slot on that day; choose an explicit time")
 	// ErrHorizon is returned when no day with capacity exists within MaxSearchDays.
 	ErrHorizon = errors.New("no day with free capacity within the search horizon")
+	// ErrBeforeParent is returned when the requested date or time is earlier
+	// than the commit it would build on.
+	ErrBeforeParent = errors.New("requested time is before the commit it builds on")
 )
 
 // DayFullError reports that an explicitly requested day is at its limit. The
@@ -137,6 +149,11 @@ func pastDate(d time.Time) error {
 
 func pastTime(t time.Time) error {
 	return fmt.Errorf("%w: %s", ErrPast, t.Format(time.RFC3339))
+}
+
+func beforeParent(t, floor time.Time) error {
+	return fmt.Errorf("%w: %s is before %s; a commit cannot be released before its parent",
+		ErrBeforeParent, t.Format(time.RFC3339), floor.Add(-time.Second).Format(time.RFC3339))
 }
 
 func invalid(format string, args ...any) error {
