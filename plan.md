@@ -124,13 +124,13 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Interfaces:** `cli.NewRootCommand(opts Options) *cobra.Command`; `Options` supplies `In io.Reader`, `Out, Err io.Writer`, `Version string`, and injectable dependencies as later required. `main` calls `NewRootCommand`, executes, prints errors once, and exits nonzero.
 
-- [ ] Pick and set a Go version supported by the target Linux release environment; document it in `go.mod` and README.
-- [ ] Add Cobra; keep all other dependencies out until a concrete need is approved in this plan.
-- [ ] Configure command name `git-drop`, short description, long help explaining `git drop`, and `SilenceUsage` for runtime errors.
-- [ ] Add `version` command; default version string is `dev`, overridden at link time.
-- [ ] Provide deterministic output writers so command tests do not capture process-global stdout.
-- [ ] Add tests `TestRootHelp`, `TestVersionCommand`, `TestUnknownCommandReturnsError`, and `TestRuntimeErrorDoesNotPrintUsage`.
-- [ ] Run `gofmt -w cmd internal` and `go test ./...`.
+- [x] Pick and set a Go version supported by the target Linux release environment; document it in `go.mod` and README.
+- [x] Add Cobra; keep all other dependencies out until a concrete need is approved in this plan.
+- [x] Configure command name `git-drop`, short description, long help explaining `git drop`, and `SilenceUsage` for runtime errors.
+- [x] Add `version` command; default version string is `dev`, overridden at link time.
+- [x] Provide deterministic output writers so command tests do not capture process-global stdout.
+- [x] Add tests `TestRootHelp`, `TestVersionCommand`, `TestUnknownCommandReturnsError`, and `TestRuntimeErrorDoesNotPrintUsage`.
+- [x] Run `gofmt -w cmd internal` and `go test ./...`.
 
 **Acceptance:** `go run ./cmd/git-drop --help` and `go run ./cmd/git-drop version` work; test suite passes; no command writes to the repository except future explicit operations.
 
