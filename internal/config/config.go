@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+
+	"github.com/Naveen77qwerty/git-drop/internal/state"
 )
 
 const (
@@ -34,14 +35,17 @@ type Config struct {
 	// DailyLimit is the default cap applied to every repository.
 	DailyLimit int    `json:"daily_limit"`
 	Timezone   string `json:"timezone"`
-	// Repositories holds per-repository overrides keyed by canonical absolute
-	// repository root. Keeping them here leaves the repositories untouched.
+	// Repositories holds per-repository overrides keyed by repository ID (the
+	// `gitdrop.id` in each repository's Git config), so an override follows
+	// the repository when its directory moves.
 	Repositories map[string]RepoConfig `json:"repositories,omitempty"`
 }
 
-// RepoConfig is one repository's overrides. A nil field inherits the global value.
+// RepoConfig is one repository's overrides. A nil field inherits the global
+// value. Root is informational (the last known path), to keep the file readable.
 type RepoConfig struct {
-	DailyLimit *int `json:"daily_limit,omitempty"`
+	Root       string `json:"root,omitempty"`
+	DailyLimit *int   `json:"daily_limit,omitempty"`
 }
 
 // Default returns the built-in configuration.
@@ -92,8 +96,8 @@ func Validate(c Config) error {
 		return fmt.Errorf("timezone must be %q, got %q", UTC, c.Timezone)
 	}
 	for repo, rc := range c.Repositories {
-		if !filepath.IsAbs(repo) || filepath.Clean(repo) != repo {
-			return fmt.Errorf("repository key %q must be a clean absolute path", repo)
+		if !state.ValidRepoID(repo) {
+			return fmt.Errorf("repository key %q is not a repository id (see `git config gitdrop.id`)", repo)
 		}
 		if rc.DailyLimit != nil && *rc.DailyLimit < 1 {
 			return fmt.Errorf("repository %q: daily_limit must be a positive integer, got %d", repo, *rc.DailyLimit)
@@ -104,16 +108,32 @@ func Validate(c Config) error {
 
 // EffectiveDailyLimit applies the precedence rule
 // defaults < global config < repository config < command flag.
-// repoRoot may be empty outside a repository; flag is nil when not given.
-func EffectiveDailyLimit(c Config, repoRoot string, flag *int) (int, error) {
+// repoID may be empty outside a repository; flag is nil when not given.
+func EffectiveDailyLimit(c Config, repoID string, flag *int) (int, error) {
 	if flag != nil {
 		if *flag < 1 {
 			return 0, fmt.Errorf("daily limit must be a positive integer, got %d", *flag)
 		}
 		return *flag, nil
 	}
-	if rc, ok := c.Repositories[repoRoot]; ok && rc.DailyLimit != nil {
+	if rc, ok := c.Repositories[repoID]; ok && rc.DailyLimit != nil {
 		return *rc.DailyLimit, nil
 	}
 	return c.DailyLimit, nil
+}
+
+// Save validates c and atomically replaces the config file, creating its
+// directory privately if needed. The file is shared by every repository, so
+// callers should hold the state lock while they load, change and save it.
+func Save(p Paths, c Config) error {
+	if c.SchemaVersion == 0 {
+		c.SchemaVersion = SchemaVersion
+	}
+	if err := Validate(c); err != nil {
+		return fmt.Errorf("refusing to save invalid config: %w", err)
+	}
+	if err := os.MkdirAll(p.ConfigDir, 0o700); err != nil {
+		return fmt.Errorf("create config directory %s: %w", p.ConfigDir, err)
+	}
+	return state.WriteJSONAtomic(p.ConfigFile, c, 0o600)
 }

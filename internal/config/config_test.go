@@ -60,7 +60,7 @@ func TestLoadFillsMissingFieldsFromDefaults(t *testing.T) {
 func TestLoadReadsValuesAndRepositoryOverrides(t *testing.T) {
 	p := pathsIn(t)
 	writeConfig(t, p, `{"schema_version":1,"daily_limit":5,"timezone":"UTC",
-		"repositories":{"/work/app":{"daily_limit":50}}}`)
+		"repositories":{"0123456789abcdef":{"root":"/work/app","daily_limit":50}}}`)
 	got, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestLoadReadsValuesAndRepositoryOverrides(t *testing.T) {
 	if got.DailyLimit != 5 {
 		t.Errorf("DailyLimit = %d", got.DailyLimit)
 	}
-	if lim := got.Repositories["/work/app"].DailyLimit; lim == nil || *lim != 50 {
+	if lim := got.Repositories["0123456789abcdef"].DailyLimit; lim == nil || *lim != 50 {
 		t.Errorf("repo override = %v", lim)
 	}
 }
@@ -86,8 +86,8 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		{"zero limit", `{"schema_version":1,"daily_limit":0}`, "daily_limit"},
 		{"negative limit", `{"schema_version":1,"daily_limit":-3}`, "daily_limit"},
 		{"non-utc timezone", `{"schema_version":1,"timezone":"Asia/Kolkata"}`, "timezone"},
-		{"relative repo path", `{"schema_version":1,"repositories":{"app":{"daily_limit":2}}}`, "absolute"},
-		{"bad repo limit", `{"schema_version":1,"repositories":{"/a":{"daily_limit":0}}}`, "daily_limit"},
+		{"path as repo key", `{"schema_version":1,"repositories":{"/work/app":{"daily_limit":2}}}`, "repository id"},
+		{"bad repo limit", `{"schema_version":1,"repositories":{"0123456789abcdef":{"daily_limit":0}}}`, "daily_limit"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,7 +115,7 @@ func intp(n int) *int { return &n }
 func TestEffectiveDailyLimitPrecedence(t *testing.T) {
 	cfg := Default()
 	cfg.DailyLimit = 7
-	cfg.Repositories = map[string]RepoConfig{"/r": {DailyLimit: intp(30)}}
+	cfg.Repositories = map[string]RepoConfig{"aaaaaaaaaaaaaaaa": {DailyLimit: intp(30)}}
 
 	cases := []struct {
 		name string
@@ -123,10 +123,10 @@ func TestEffectiveDailyLimitPrecedence(t *testing.T) {
 		flag *int
 		want int
 	}{
-		{"global default for unknown repo", "/other", nil, 7},
-		{"repo override beats global", "/r", nil, 30},
-		{"flag beats repo override", "/r", intp(2), 2},
-		{"flag beats global", "/other", intp(2), 2},
+		{"global default for unknown repo", "bbbbbbbbbbbbbbbb", nil, 7},
+		{"repo override beats global", "aaaaaaaaaaaaaaaa", nil, 30},
+		{"flag beats repo override", "aaaaaaaaaaaaaaaa", intp(2), 2},
+		{"flag beats global", "bbbbbbbbbbbbbbbb", intp(2), 2},
 		{"no repo (outside a repository)", "", nil, 7},
 	}
 	for _, tc := range cases {
@@ -137,14 +137,36 @@ func TestEffectiveDailyLimitPrecedence(t *testing.T) {
 			}
 		})
 	}
-	if _, err := EffectiveDailyLimit(cfg, "/r", intp(0)); err == nil {
+	if _, err := EffectiveDailyLimit(cfg, "aaaaaaaaaaaaaaaa", intp(0)); err == nil {
 		t.Error("a non-positive flag value must be rejected")
 	}
 }
 
 func TestEveryRepositoryStartsAtTheGlobalDefault(t *testing.T) {
-	got, err := EffectiveDailyLimit(Default(), "/brand/new/repo", nil)
+	got, err := EffectiveDailyLimit(Default(), "cccccccccccccccc", nil)
 	if err != nil || got != 20 {
 		t.Errorf("got %d, %v; want 20", got, err)
+	}
+}
+
+func TestSaveRoundTripsAndIsPrivate(t *testing.T) {
+	p := pathsIn(t)
+	cfg := Default()
+	cfg.DailyLimit = 9
+	cfg.Repositories = map[string]RepoConfig{"0123456789abcdef": {Root: "/w", DailyLimit: intp(3)}}
+	if err := Save(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil || got.DailyLimit != 9 || *got.Repositories["0123456789abcdef"].DailyLimit != 3 {
+		t.Fatalf("Load after Save = %+v, %v", got, err)
+	}
+	info, err := os.Stat(p.ConfigFile)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("config file mode = %v, %v", info, err)
+	}
+	cfg.DailyLimit = 0
+	if err := Save(p, cfg); err == nil {
+		t.Error("an invalid config must not be saved")
 	}
 }

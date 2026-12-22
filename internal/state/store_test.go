@@ -17,9 +17,12 @@ import (
 
 var t0 = time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
 
-func testEntry(id string) Entry {
+const repoID = "0123456789abcdef"
+
+func testEntry(commit string) Entry {
 	return Entry{
-		ID: id, RepoRoot: "/work/app", Status: StatusReserved,
+		Kind: KindCommit, State: EntryQueued, Branch: "main", CommitID: commit,
+		Key:         Key{Email: "a@example.com", AuthorUnix: t0.Unix(), Subject: "work"},
 		ScheduledAt: t0, CreatedAt: t0, UpdatedAt: t0,
 	}
 }
@@ -35,17 +38,17 @@ func withStore(t *testing.T, dir string, fn func(*Store)) {
 func TestEmptyDocumentsWhenNothingSaved(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	withStore(t, dir, func(s *Store) {
-		l, err := s.LoadLedger()
-		if err != nil || l.SchemaVersion != 1 || len(l.Entries) != 0 {
-			t.Errorf("ledger = %+v, %v", l, err)
+		q, err := s.LoadQueue(repoID)
+		if err != nil || q.SchemaVersion != 1 || q.NextSeq != 1 || len(q.Entries) != 0 {
+			t.Errorf("queue = %+v, %v", q, err)
 		}
 		r, err := s.LoadRegistry()
 		if err != nil || len(r.Repositories) != 0 {
 			t.Errorf("registry = %+v, %v", r, err)
 		}
-		rec, err := s.LoadRecovery()
-		if err != nil || len(rec.Records) != 0 {
-			t.Errorf("recovery = %+v, %v", rec, err)
+		p, err := s.LoadPRs(repoID)
+		if err != nil || p.Next != 1 || len(p.PRs) != 0 {
+			t.Errorf("prs = %+v, %v", p, err)
 		}
 	})
 	info, err := os.Stat(dir)
@@ -57,80 +60,88 @@ func TestEmptyDocumentsWhenNothingSaved(t *testing.T) {
 func TestSaveAndReloadAllDocuments(t *testing.T) {
 	dir := t.TempDir()
 	withStore(t, dir, func(s *Store) {
-		l := NewLedger()
-		e := testEntry("e1")
-		e.Status = StatusCommitted
-		e.CommitID = "abc123"
-		l.Entries = append(l.Entries, e)
-		if err := s.SaveLedger(l); err != nil {
+		q := NewQueue()
+		first := q.Append(testEntry("abc123"))
+		second := q.Append(testEntry("def456"))
+		if first.Seq != 1 || second.Seq != 2 || q.NextSeq != 3 {
+			t.Fatalf("Append seqs = %d, %d (next %d)", first.Seq, second.Seq, q.NextSeq)
+		}
+		if err := s.SaveQueue(repoID, q); err != nil {
 			t.Fatal(err)
 		}
 		reg := NewRegistry()
-		reg.Repositories = []Repository{{Root: "/work/app", RegisteredAt: t0}}
+		reg.Repositories = []Repository{{ID: repoID, Root: "/work/app", RegisteredAt: t0}}
 		if err := s.SaveRegistry(reg); err != nil {
 			t.Fatal(err)
 		}
-		rec := NewRecovery()
-		rec.Records = []RecoveryRecord{{
-			OperationID: "op1", EntryID: "e1", RepoRoot: "/work/app",
-			StartedAt: t0, Transition: TransitionReserved,
-		}}
-		if err := s.SaveRecovery(rec); err != nil {
+		p := NewPRs()
+		p.PRs = []PR{{Number: 1, Title: "t", Head: "feat", Base: "main", State: PROpen, CreatedAt: t0, UpdatedAt: t0}}
+		p.Next = 2
+		if err := s.SavePRs(repoID, p); err != nil {
 			t.Fatal(err)
 		}
 	})
 	withStore(t, dir, func(s *Store) {
-		l, err := s.LoadLedger()
-		if err != nil || len(l.Entries) != 1 || l.Entries[0].CommitID != "abc123" ||
-			!l.Entries[0].ScheduledAt.Equal(t0) {
-			t.Errorf("ledger = %+v, %v", l, err)
+		q, err := s.LoadQueue(repoID)
+		if err != nil || len(q.Entries) != 2 || q.Entries[1].CommitID != "def456" || !q.Entries[0].ScheduledAt.Equal(t0) {
+			t.Errorf("queue = %+v, %v", q, err)
 		}
-		if r, err := s.LoadRegistry(); err != nil || len(r.Repositories) != 1 {
+		if r, err := s.LoadRegistry(); err != nil || r.Find(repoID) != 0 || r.Find("ffffffffffffffff") != -1 {
 			t.Errorf("registry = %+v, %v", r, err)
 		}
-		if r, err := s.LoadRecovery(); err != nil || len(r.Records) != 1 || r.Records[0].Transition != TransitionReserved {
-			t.Errorf("recovery = %+v, %v", r, err)
+		if p, err := s.LoadPRs(repoID); err != nil || p.Find(1) != 0 || p.PRs[0].Head != "feat" {
+			t.Errorf("prs = %+v, %v", p, err)
 		}
 	})
-	for _, name := range []string{ledgerName, registryName, recoveryName, lockName} {
+	for _, name := range []string{registryName, lockName, filepath.Join(reposDir, repoID, queueName), filepath.Join(reposDir, repoID, prsName)} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Errorf("%s: want private file, got %v, %v", name, info, err)
 		}
 	}
+	withStore(t, dir, func(s *Store) {
+		if err := s.RemoveRepo(repoID); err != nil {
+			t.Fatal(err)
+		}
+		if q, err := s.LoadQueue(repoID); err != nil || len(q.Entries) != 0 {
+			t.Errorf("after RemoveRepo: %+v, %v", q, err)
+		}
+	})
 }
 
 func TestInvalidDocumentsAreRejectedAndNotWritten(t *testing.T) {
-	bad := func(mutate func(*Entry)) Ledger {
-		e := testEntry("e1")
-		mutate(&e)
-		l := NewLedger()
-		l.Entries = []Entry{e}
-		return l
+	bad := func(mutate func(*Entry)) Queue {
+		q := NewQueue()
+		q.Append(testEntry("c1"))
+		mutate(&q.Entries[0])
+		return q
 	}
-	cases := map[string]Ledger{
-		"missing id":          bad(func(e *Entry) { e.ID = "" }),
-		"relative repo":       bad(func(e *Entry) { e.RepoRoot = "app" }),
-		"unknown status":      bad(func(e *Entry) { e.Status = "weird" }),
-		"no scheduled time":   bad(func(e *Entry) { e.ScheduledAt = time.Time{} }),
-		"committed no commit": bad(func(e *Entry) { e.Status = StatusCommitted }),
-		"duplicate id": func() Ledger {
-			l := NewLedger()
-			l.Entries = []Entry{testEntry("x"), testEntry("x")}
-			return l
+	cases := map[string]Queue{
+		"unknown state":      bad(func(e *Entry) { e.State = "weird" }),
+		"no kind":            bad(func(e *Entry) { e.Kind = "" }),
+		"no scheduled time":  bad(func(e *Entry) { e.ScheduledAt = time.Time{} }),
+		"queued no commit":   bad(func(e *Entry) { e.CommitID = "" }),
+		"reservation no pid": bad(func(e *Entry) { e.State = EntryReserved }),
+		"seq not below next": bad(func(e *Entry) { e.Seq = 5 }),
+		"seq not increasing": func() Queue {
+			q := NewQueue()
+			q.Append(testEntry("a"))
+			q.Append(testEntry("b"))
+			q.Entries[1].Seq = 1
+			return q
 		}(),
 		"wrong version": {SchemaVersion: 7},
 	}
-	for name, l := range cases {
+	for name, q := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			withStore(t, dir, func(s *Store) {
-				if err := s.SaveLedger(l); err == nil {
+				if err := s.SaveQueue(repoID, q); err == nil {
 					t.Error("expected validation error")
 				}
 			})
-			if _, err := os.Stat(filepath.Join(dir, ledgerName)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("invalid ledger was written: %v", err)
+			if _, err := os.Stat(filepath.Join(dir, reposDir, repoID, queueName)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("invalid queue was written: %v", err)
 			}
 		})
 	}
@@ -138,30 +149,43 @@ func TestInvalidDocumentsAreRejectedAndNotWritten(t *testing.T) {
 	dir := t.TempDir()
 	withStore(t, dir, func(s *Store) {
 		reg := NewRegistry()
-		reg.Repositories = []Repository{{Root: "/a", RegisteredAt: t0}, {Root: "/a", RegisteredAt: t0}}
+		reg.Repositories = []Repository{{ID: repoID, Root: "/a", RegisteredAt: t0}, {ID: repoID, Root: "/b", RegisteredAt: t0}}
 		if err := s.SaveRegistry(reg); err == nil {
 			t.Error("duplicate repository should be rejected")
 		}
-		rec := NewRecovery()
-		rec.Records = []RecoveryRecord{{OperationID: "o", EntryID: "e", RepoRoot: "/a", StartedAt: t0, Transition: "nope"}}
-		if err := s.SaveRecovery(rec); err == nil {
-			t.Error("unknown transition should be rejected")
+		reg.Repositories = []Repository{{ID: "../escape", Root: "/a", RegisteredAt: t0}}
+		if err := s.SaveRegistry(reg); err == nil {
+			t.Error("malformed id should be rejected")
+		}
+		p := NewPRs()
+		p.PRs = []PR{{Number: 1, Head: "a", Base: "b", State: "weird", CreatedAt: t0}}
+		p.Next = 2
+		if err := s.SavePRs(repoID, p); err == nil {
+			t.Error("unknown PR state should be rejected")
+		}
+		p.PRs[0].State = PROpen
+		p.Next = 1
+		if err := s.SavePRs(repoID, p); err == nil {
+			t.Error("PR number at or above next should be rejected")
+		}
+		if _, err := s.LoadQueue("../../etc"); err == nil {
+			t.Error("a path-like repository id must be refused")
 		}
 	})
 }
 
 func TestNewerSchemaIsPreservedUnchanged(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, ledgerName)
-	original := []byte(`{"schema_version": 2, "entries": "a format this build cannot read"}`)
+	path := filepath.Join(dir, registryName)
+	original := []byte(`{"schema_version": 2, "repositories": "a format this build cannot read"}`)
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	withStore(t, dir, func(s *Store) {
-		if _, err := s.LoadLedger(); !errors.Is(err, ErrUnsupportedSchema) || !strings.Contains(err.Error(), "upgrade") {
+		if _, err := s.LoadRegistry(); !errors.Is(err, ErrUnsupportedSchema) || !strings.Contains(err.Error(), "upgrade") {
 			t.Errorf("load err = %v", err)
 		}
-		if err := s.SaveLedger(NewLedger()); !errors.Is(err, ErrUnsupportedSchema) {
+		if err := s.SaveRegistry(NewRegistry()); !errors.Is(err, ErrUnsupportedSchema) {
 			t.Errorf("save err = %v", err)
 		}
 	})
@@ -173,16 +197,19 @@ func TestNewerSchemaIsPreservedUnchanged(t *testing.T) {
 
 func TestUnparseableFileIsNeverOverwritten(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, ledgerName)
+	path := filepath.Join(dir, reposDir, repoID, queueName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	corrupt := []byte(`{"schema_version": 1, "entries": [`)
 	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	withStore(t, dir, func(s *Store) {
-		if _, err := s.LoadLedger(); err == nil {
-			t.Error("load should fail on corrupt ledger")
+		if _, err := s.LoadQueue(repoID); err == nil {
+			t.Error("load should fail on a corrupt queue")
 		}
-		if err := s.SaveLedger(NewLedger()); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		if err := s.SaveQueue(repoID, NewQueue()); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
 			t.Errorf("save err = %v", err)
 		}
 	})
@@ -220,13 +247,13 @@ func TestLockReleasedAfterPanic(t *testing.T) {
 
 func addEntry(ctx context.Context, dir, id string, pause time.Duration) error {
 	return WithLock(ctx, dir, func(s *Store) error {
-		l, err := s.LoadLedger()
+		q, err := s.LoadQueue(repoID)
 		if err != nil {
 			return err
 		}
 		time.Sleep(pause) // widen the read-modify-write window
-		l.Entries = append(l.Entries, testEntry(id))
-		return s.SaveLedger(l)
+		q.Append(testEntry(id))
+		return s.SaveQueue(repoID, q)
 	})
 }
 
@@ -250,9 +277,9 @@ func TestGoroutinesContendingLoseNoUpdates(t *testing.T) {
 		}
 	}
 	withStore(t, dir, func(s *Store) {
-		l, err := s.LoadLedger()
-		if err != nil || len(l.Entries) != n {
-			t.Errorf("entries = %d (want %d), err = %v", len(l.Entries), n, err)
+		q, err := s.LoadQueue(repoID)
+		if err != nil || len(q.Entries) != n {
+			t.Errorf("entries = %d (want %d), err = %v", len(q.Entries), n, err)
 		}
 	})
 }
@@ -393,9 +420,9 @@ func TestProcessesContendingLoseNoUpdates(t *testing.T) {
 		}
 	}
 	withStore(t, dir, func(s *Store) {
-		l, err := s.LoadLedger()
-		if err != nil || len(l.Entries) != n {
-			t.Errorf("entries = %d (want %d), err = %v", len(l.Entries), n, err)
+		q, err := s.LoadQueue(repoID)
+		if err != nil || len(q.Entries) != n {
+			t.Errorf("entries = %d (want %d), err = %v", len(q.Entries), n, err)
 		}
 	})
 }

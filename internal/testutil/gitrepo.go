@@ -3,11 +3,13 @@ package testutil
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // IsolateGit makes Git ignore the developer's global and system configuration
@@ -94,9 +96,45 @@ func (r *Repo) GitFails(args ...string) string {
 	return out
 }
 
-func (r *Repo) run(args ...string) (string, error) {
+// GitEnv is Git with extra environment variables (later entries win).
+func (r *Repo) GitEnv(env []string, args ...string) string {
+	r.t.Helper()
+	out, err := r.runEnv(env, args...)
+	if err != nil {
+		r.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+// CommitFileAt is CommitFile with both commit dates set to when.
+func (r *Repo) CommitFileAt(rel, content, msg string, when time.Time) string {
+	r.t.Helper()
+	r.Write(rel, content)
+	r.Git("add", "--", rel)
+	d := fmt.Sprintf("@%d +0000", when.Unix())
+	r.GitEnv([]string{"GIT_AUTHOR_DATE=" + d, "GIT_COMMITTER_DATE=" + d}, "commit", "-q", "-m", msg)
+	return r.Git("rev-parse", "HEAD")
+}
+
+// WithBareRemote adds a bare repository as "origin" and pushes main to it
+// with upstream tracking. It returns the bare repository's path.
+func (r *Repo) WithBareRemote() string {
+	r.t.Helper()
+	bare := filepath.Join(r.t.TempDir(), "origin.git")
+	r.Git("init", "-q", "--bare", "-b", "main", bare)
+	r.Git("remote", "add", "origin", bare)
+	r.Git("push", "-q", "-u", "origin", "main")
+	return bare
+}
+
+func (r *Repo) run(args ...string) (string, error) { return r.runEnv(nil, args...) }
+
+func (r *Repo) runEnv(env []string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = r.Dir
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	err := cmd.Run()

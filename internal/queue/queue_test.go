@@ -1,0 +1,277 @@
+package queue
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/Naveen77qwerty/git-drop/internal/state"
+	"github.com/Naveen77qwerty/git-drop/internal/testutil"
+)
+
+var (
+	bg  = context.Background()
+	now = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+)
+
+const testID = "0123456789abcdef"
+
+func repoFor(r *testutil.Repo) Repo {
+	return Repo{Runner: git.NewRunner(), Dir: r.Dir, ID: testID}
+}
+
+func mustSync(t *testing.T, r *testutil.Repo, q *state.Queue, at time.Time) Snapshot {
+	t.Helper()
+	snap, err := Sync(bg, repoFor(r), q, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+// setup returns a repository whose main is pushed to a bare origin.
+func setup(t *testing.T) *testutil.Repo {
+	t.Helper()
+	r := testutil.NewRepo(t)
+	r.CommitFileAt("base.txt", "base\n", "base", now.Add(-96*time.Hour)) // outside the usage window
+	r.WithBareRemote()
+	return r
+}
+
+func states(q state.Queue) string {
+	s := ""
+	for _, e := range q.Entries {
+		s += fmt.Sprintf("%d:%s:%s ", e.Seq, e.Kind, e.State)
+	}
+	return s
+}
+
+func TestPlainCommitsAreAdoptedInOrder(t *testing.T) {
+	r := setup(t)
+	a := r.CommitFileAt("a.txt", "a\n", "first", now.Add(-time.Hour))
+	b := r.CommitFileAt("b.txt", "b\n", "second", now.Add(-30*time.Minute))
+	q := state.NewQueue()
+	snap := mustSync(t, r, &q, now)
+
+	if got := states(q); got != "1:adopted:queued 2:adopted:queued " {
+		t.Fatalf("queue = %s", got)
+	}
+	if q.Entries[0].CommitID != a || q.Entries[1].CommitID != b {
+		t.Errorf("entries out of order: %+v", q.Entries)
+	}
+	lane, ok := snap.Lane("main")
+	if !ok || lane.Remote != "origin" || lane.RemoteRef != "refs/heads/main" || len(lane.Commits) != 2 {
+		t.Fatalf("lane = %+v", lane)
+	}
+	if lane.Commits[0].ID != a || lane.Commits[0].Seq != 1 || !lane.Commits[1].Ready {
+		t.Errorf("lane commits = %+v", lane.Commits)
+	}
+	if id, n := lane.PushTarget(); id != b || n != 2 {
+		t.Errorf("PushTarget = %s, %d", id, n)
+	}
+
+	// A second sync changes nothing.
+	before := states(q)
+	mustSync(t, r, &q, now)
+	if states(q) != before || q.NextSeq != 3 {
+		t.Errorf("resync changed the queue: %s (next %d)", states(q), q.NextSeq)
+	}
+}
+
+func TestFutureCommitHoldsBackEverythingAfterIt(t *testing.T) {
+	r := setup(t)
+	due := r.CommitFileAt("a.txt", "a\n", "due", now.Add(-time.Hour))
+	r.CommitFileAt("b.txt", "b\n", "tomorrow", now.Add(13*time.Hour))
+	r.CommitFileAt("c.txt", "c\n", "dated now but after a future one", now.Add(-time.Minute))
+	q := state.NewQueue()
+	lane, _ := mustSync(t, r, &q, now).Lane("main")
+
+	want := []struct{ due, ready bool }{{true, true}, {false, false}, {true, false}}
+	for i, w := range want {
+		if c := lane.Commits[i]; c.Due != w.due || c.Ready != w.ready {
+			t.Errorf("commit %d (%s): due=%v ready=%v, want %+v", i, c.Subject, c.Due, c.Ready, w)
+		}
+	}
+	if id, n := lane.PushTarget(); id != due || n != 1 {
+		t.Errorf("PushTarget = %s, %d; want the one due commit", id, n)
+	}
+	if w := lane.Waiting(); len(w) != 2 {
+		t.Errorf("Waiting = %d commits", len(w))
+	}
+	// Once the clock passes the future commit, the whole lane may leave.
+	lane, _ = mustSync(t, r, &q, now.Add(14*time.Hour)).Lane("main")
+	if id, n := lane.PushTarget(); id != r.Git("rev-parse", "HEAD") || n != 3 {
+		t.Errorf("later PushTarget = %s, %d", id, n)
+	}
+}
+
+func TestPushedAndDroppedCommits(t *testing.T) {
+	r := setup(t)
+	r.CommitFileAt("a.txt", "a\n", "will be pushed", now.Add(-time.Hour))
+	q := state.NewQueue()
+	mustSync(t, r, &q, now)
+	r.Git("push", "-q", "origin", "main")
+	r.CommitFileAt("b.txt", "b\n", "will be reset away", now.Add(-time.Minute))
+	mustSync(t, r, &q, now)
+	r.Git("reset", "-q", "--hard", "HEAD~1")
+	mustSync(t, r, &q, now)
+
+	if got := states(q); got != "1:adopted:pushed 2:adopted:dropped " {
+		t.Fatalf("queue = %s", got)
+	}
+	if q.Entries[0].PushedAt == nil || !q.Entries[0].PushedAt.Equal(now) {
+		t.Errorf("PushedAt = %v", q.Entries[0].PushedAt)
+	}
+}
+
+func TestAmendedAndRebasedCommitsKeepTheirEntry(t *testing.T) {
+	r := setup(t)
+	r.CommitFileAt("a.txt", "a\n", "work", now.Add(-time.Hour))
+	q := state.NewQueue()
+	mustSync(t, r, &q, now)
+	q.Entries[0].Kind, q.Entries[0].Forced = state.KindForce, true
+
+	// Amend keeps the author line and subject, so the entry follows.
+	r.Write("a.txt", "a2\n")
+	r.Git("add", "a.txt")
+	r.Git("commit", "-q", "--amend", "--no-edit")
+	amended := r.Git("rev-parse", "HEAD")
+	mustSync(t, r, &q, now)
+	if len(q.Entries) != 1 || q.Entries[0].CommitID != amended || q.Entries[0].Kind != state.KindForce || !q.Entries[0].Forced {
+		t.Fatalf("after amend: %+v", q.Entries)
+	}
+
+	// Rebase onto new upstream work: new ID again, same entry.
+	r.Git("switch", "-q", "-c", "other", "origin/main")
+	r.CommitFileAt("o.txt", "o\n", "upstream work", now.Add(-2*time.Hour))
+	r.Git("push", "-q", "origin", "other:main")
+	r.Git("switch", "-q", "main")
+	r.Git("branch", "-D", "other")
+	r.Git("fetch", "-q", "origin")
+	r.Git("rebase", "-q", "origin/main")
+	mustSync(t, r, &q, now)
+	if len(q.Entries) != 1 || q.Entries[0].CommitID != r.Git("rev-parse", "HEAD") || q.Entries[0].Seq != 1 {
+		t.Errorf("after rebase: %s %+v", states(q), q.Entries)
+	}
+}
+
+func TestReservationOfACrashedProcess(t *testing.T) {
+	r := setup(t)
+	slot := now.Add(-10 * time.Minute)
+	alive := Alive
+	t.Cleanup(func() { Alive = alive })
+	Alive = func(int) bool { return false }
+
+	q := state.NewQueue()
+	q.Append(state.Entry{Kind: state.KindCommit, State: state.EntryReserved, PID: 4242,
+		Key: state.Key{Email: "author@example.com", AuthorUnix: slot.Unix()}, ScheduledAt: slot, CreatedAt: now, UpdatedAt: now})
+	q.Append(state.Entry{Kind: state.KindCommit, State: state.EntryReserved, PID: 4243,
+		Key: state.Key{Email: "author@example.com", AuthorUnix: slot.Add(time.Hour).Unix()}, ScheduledAt: slot.Add(time.Hour), CreatedAt: now, UpdatedAt: now})
+	// The first reservation's commit was made before the crash.
+	made := r.CommitFileAt("a.txt", "a\n", "made before the crash", slot)
+	mustSync(t, r, &q, now)
+
+	if got := states(q); got != "1:commit:queued 2:commit:canceled " {
+		t.Fatalf("queue = %s", got)
+	}
+	if q.Entries[0].CommitID != made || q.Entries[0].Key.Subject != "made before the crash" || q.Entries[0].PID != 0 {
+		t.Errorf("finalized entry = %+v", q.Entries[0])
+	}
+
+	// A live reservation is left alone.
+	Alive = func(int) bool { return true }
+	q.Append(state.Entry{Kind: state.KindCommit, State: state.EntryReserved, PID: 1, ScheduledAt: now, CreatedAt: now, UpdatedAt: now})
+	mustSync(t, r, &q, now)
+	if q.Entries[2].State != state.EntryReserved {
+		t.Errorf("live reservation = %+v", q.Entries[2])
+	}
+}
+
+func TestNewBranchDrainsIntoTheDefaultRemote(t *testing.T) {
+	r := setup(t)
+	r.Git("switch", "-q", "-c", "feature")
+	f := r.CommitFileAt("f.txt", "f\n", "feature work", now.Add(-time.Hour))
+	q := state.NewQueue()
+	snap := mustSync(t, r, &q, now)
+	lane, ok := snap.Lane("feature")
+	if !ok || lane.Remote != "origin" || lane.RemoteRef != "refs/heads/feature" || len(lane.Commits) != 1 || lane.Commits[0].ID != f {
+		t.Fatalf("feature lane = %+v", lane)
+	}
+	if main, _ := snap.Lane("main"); len(main.Commits) != 0 {
+		t.Errorf("main has nothing outgoing: %+v", main.Commits)
+	}
+}
+
+func TestNoRemoteShowsRecentHistoryWithoutAdopting(t *testing.T) {
+	r := testutil.NewRepo(t)
+	for i := 0; i < maxLaneNoRemote+5; i++ {
+		r.CommitFileAt("f.txt", fmt.Sprint(i), fmt.Sprint("c", i), now.Add(time.Duration(i-100)*time.Minute))
+	}
+	q := state.NewQueue()
+	lane, _ := mustSync(t, r, &q, now).Lane("main")
+	if lane.Remote != "" || !lane.Truncated || len(lane.Commits) != maxLaneNoRemote || len(q.Entries) != 0 {
+		t.Errorf("lane remote=%q truncated=%v commits=%d entries=%d", lane.Remote, lane.Truncated, len(lane.Commits), len(q.Entries))
+	}
+	if lane.Commits[len(lane.Commits)-1].ID != r.Git("rev-parse", "HEAD") {
+		t.Error("the newest commits are the ones shown")
+	}
+}
+
+func TestPruneKeepsRecentHistory(t *testing.T) {
+	q := state.NewQueue()
+	for i := 0; i < keepFinished+10; i++ {
+		q.Append(state.Entry{Kind: state.KindCommit, State: state.EntryPushed, CommitID: "x", ScheduledAt: now, CreatedAt: now})
+	}
+	q.Append(state.Entry{Kind: state.KindCommit, State: state.EntryQueued, CommitID: "y", ScheduledAt: now, CreatedAt: now})
+	prune(&q)
+	if len(q.Entries) != keepFinished+1 || q.Entries[0].Seq != 11 || q.Entries[len(q.Entries)-1].CommitID != "y" {
+		t.Errorf("after prune: %d entries, first seq %d", len(q.Entries), q.Entries[0].Seq)
+	}
+}
+
+func TestUsageItems(t *testing.T) {
+	r := setup(t)
+	r.CommitFileAt("a.txt", "a\n", "counted", now.Add(-time.Hour))
+	r.CommitFileAt("b.txt", "b\n", "fixup! counted", now.Add(-50*time.Minute))
+	r.CommitFileAt("c.txt", "c\n", "forced", now.Add(-40*time.Minute))
+	r.Git("push", "-q", "origin", "main")
+	// Rewrite the pushed history locally: origin/main keeps the old copies,
+	// main has new IDs with the same keys. Each key must count once.
+	r.Git("commit", "-q", "--amend", "--no-edit", "--allow-empty")
+	r.GitEnv([]string{"GIT_AUTHOR_EMAIL=someone@else.example"}, "commit", "-q", "--allow-empty", "-m", "not mine")
+	r.CommitFileAt("old.txt", "o\n", "too old to matter", now.Add(-96*time.Hour))
+
+	q := state.NewQueue()
+	q.Append(state.Entry{Kind: state.KindForce, State: state.EntryPushed, CommitID: "x", Forced: true,
+		Key: state.Key{Email: "author@example.com", AuthorUnix: now.Add(-40 * time.Minute).Unix(), Subject: "forced"}, ScheduledAt: now, CreatedAt: now})
+	q.Append(state.Entry{Kind: state.KindCommit, State: state.EntryReserved, PID: 1, ScheduledAt: now.Add(time.Hour), CreatedAt: now})
+
+	items, err := UsageItems(bg, repoFor(r), q, "Author@Example.com", now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted, exempt, reserved := 0, 0, 0
+	for _, it := range items {
+		switch {
+		case it.Status == "reserved":
+			reserved++
+		case it.Force:
+			exempt++
+		default:
+			counted++
+		}
+	}
+	if counted != 1 || exempt != 2 || reserved != 1 {
+		t.Errorf("counted=%d exempt=%d reserved=%d; items=%+v", counted, exempt, reserved, items)
+	}
+}
+
+func TestUsageInAnEmptyRepository(t *testing.T) {
+	r := testutil.NewRepo(t)
+	items, err := UsageItems(bg, repoFor(r), state.NewQueue(), "author@example.com", now, false)
+	if err != nil || len(items) != 0 {
+		t.Errorf("items = %v, %v", items, err)
+	}
+}

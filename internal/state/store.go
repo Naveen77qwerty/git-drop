@@ -11,9 +11,10 @@ import (
 
 const (
 	lockName     = "lock"
-	ledgerName   = "ledger.json"
 	registryName = "registry.json"
-	recoveryName = "recovery.json"
+	reposDir     = "repos"
+	queueName    = "queue.json"
+	prsName      = "prs.json"
 	fileMode     = 0o600
 	dirMode      = 0o700
 )
@@ -45,26 +46,6 @@ func WithLock(ctx context.Context, stateDir string, fn func(*Store) error) error
 	return fn(&Store{dir: stateDir})
 }
 
-// LoadLedger returns the ledger, or an empty one if none has been saved.
-func (s *Store) LoadLedger() (Ledger, error) {
-	l := NewLedger()
-	if err := s.load(ledgerName, &l); err != nil {
-		return Ledger{}, err
-	}
-	return l, l.validate()
-}
-
-// SaveLedger validates and atomically replaces the ledger.
-func (s *Store) SaveLedger(l Ledger) error {
-	if l.Entries == nil {
-		l.Entries = []Entry{}
-	}
-	if err := l.validate(); err != nil {
-		return fmt.Errorf("refusing to save invalid ledger: %w", err)
-	}
-	return s.save(ledgerName, l)
-}
-
 // LoadRegistry returns the repository registry, or an empty one.
 func (s *Store) LoadRegistry() (Registry, error) {
 	r := NewRegistry()
@@ -85,24 +66,75 @@ func (s *Store) SaveRegistry(r Registry) error {
 	return s.save(registryName, r)
 }
 
-// LoadRecovery returns the recovery records, or an empty document.
-func (s *Store) LoadRecovery() (Recovery, error) {
-	r := NewRecovery()
-	if err := s.load(recoveryName, &r); err != nil {
-		return Recovery{}, err
+// LoadQueue returns repository id's commit queue, or an empty one.
+func (s *Store) LoadQueue(id string) (Queue, error) {
+	name, err := repoFile(id, queueName)
+	if err != nil {
+		return Queue{}, err
 	}
-	return r, r.validate()
+	q := NewQueue()
+	if err := s.load(name, &q); err != nil {
+		return Queue{}, err
+	}
+	return q, q.validate()
 }
 
-// SaveRecovery validates and atomically replaces the recovery records.
-func (s *Store) SaveRecovery(r Recovery) error {
-	if r.Records == nil {
-		r.Records = []RecoveryRecord{}
+// SaveQueue validates and atomically replaces repository id's queue.
+func (s *Store) SaveQueue(id string, q Queue) error {
+	name, err := repoFile(id, queueName)
+	if err != nil {
+		return err
 	}
-	if err := r.validate(); err != nil {
-		return fmt.Errorf("refusing to save invalid recovery records: %w", err)
+	if q.Entries == nil {
+		q.Entries = []Entry{}
 	}
-	return s.save(recoveryName, r)
+	if err := q.validate(); err != nil {
+		return fmt.Errorf("refusing to save invalid queue: %w", err)
+	}
+	return s.save(name, q)
+}
+
+// LoadPRs returns repository id's local pull requests, or an empty document.
+func (s *Store) LoadPRs(id string) (PRs, error) {
+	name, err := repoFile(id, prsName)
+	if err != nil {
+		return PRs{}, err
+	}
+	p := NewPRs()
+	if err := s.load(name, &p); err != nil {
+		return PRs{}, err
+	}
+	return p, p.validate()
+}
+
+// SavePRs validates and atomically replaces repository id's pull requests.
+func (s *Store) SavePRs(id string, p PRs) error {
+	name, err := repoFile(id, prsName)
+	if err != nil {
+		return err
+	}
+	if p.PRs == nil {
+		p.PRs = []PR{}
+	}
+	if err := p.validate(); err != nil {
+		return fmt.Errorf("refusing to save invalid pull requests: %w", err)
+	}
+	return s.save(name, p)
+}
+
+// RemoveRepo deletes repository id's queue and pull requests.
+func (s *Store) RemoveRepo(id string) error {
+	if !ValidRepoID(id) {
+		return fmt.Errorf("invalid repository id %q", id)
+	}
+	return os.RemoveAll(filepath.Join(s.dir, reposDir, id))
+}
+
+func repoFile(id, name string) (string, error) {
+	if !ValidRepoID(id) {
+		return "", fmt.Errorf("invalid repository id %q", id)
+	}
+	return filepath.Join(reposDir, id, name), nil
 }
 
 // load decodes the named document into dst, which must be pre-set to the
@@ -137,6 +169,9 @@ func (s *Store) save(name string, doc any) error {
 		if err := checkVersion(version); err != nil {
 			return fmt.Errorf("refusing to overwrite %s: %w", path, err)
 		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
+		return fmt.Errorf("create state directory %s: %w", filepath.Dir(path), err)
 	}
 	return WriteJSONAtomic(path, doc, fileMode)
 }

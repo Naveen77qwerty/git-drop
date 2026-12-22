@@ -1,0 +1,406 @@
+// Package queue keeps each repository's first-in, first-out record of local
+// commits and reconciles it with the repository.
+//
+// Git is the source of truth. The stored queue (state.Queue) adds what Git
+// cannot hold: the order commits were made, why each got its time, force
+// marks, links to local pull requests, and when each reached the remote. On
+// every run Sync re-derives the picture from Git: commits made with plain git
+// are adopted, amended or rebased commits are followed to their new IDs by
+// their key, pushed commits are marked pushed, and commits that left every
+// branch are marked dropped. Nothing here changes the repository.
+//
+// A branch's outgoing commits form its lane. A lane drains oldest first: a
+// commit may leave once its time has come and every earlier commit in the
+// lane may leave too.
+package queue
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/Naveen77qwerty/git-drop/internal/state"
+)
+
+const (
+	// maxLane bounds how many outgoing commits are read per branch.
+	maxLane = 1000
+	// maxLaneNoRemote bounds the lane of a branch with no remote to drain
+	// into; its "outgoing" commits would otherwise be its whole history.
+	maxLaneNoRemote = 50
+	// keepFinished is how many pushed, dropped or canceled entries are kept
+	// as history; older ones are pruned.
+	keepFinished = 1000
+)
+
+// Alive reports whether a process exists. It is a variable so tests can
+// simulate a crashed process.
+var Alive = func(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// Repo is the repository a queue belongs to.
+type Repo struct {
+	Runner *git.Runner
+	Dir    string // any directory in the working tree
+	ID     string // gitdrop.id
+}
+
+// Lane is one branch's outgoing commits.
+type Lane struct {
+	Branch    git.Branch
+	Remote    string // remote the lane drains into; empty when there is none
+	RemoteRef string // destination on the remote, e.g. refs/heads/main
+	Commits   []LaneCommit
+	Truncated bool // older outgoing commits exist but were not read
+}
+
+// LaneCommit is one outgoing commit with what the queue knows about it.
+type LaneCommit struct {
+	git.Commit
+	Seq    int64 // queue sequence number; 0 if the commit is not in the queue
+	Kind   state.EntryKind
+	Reason string
+	Forced bool
+	PR     int
+	Due    bool // its time has come
+	Ready  bool // due, and every earlier commit in the lane is ready
+}
+
+// Snapshot is a repository's lanes at one moment.
+type Snapshot struct {
+	Now   time.Time
+	Lanes []Lane
+}
+
+// Lane returns the lane of branch, if it has one.
+func (s Snapshot) Lane(branch string) (Lane, bool) {
+	for _, l := range s.Lanes {
+		if l.Branch.Name == branch {
+			return l, true
+		}
+	}
+	return Lane{}, false
+}
+
+// KeyOf returns the key that identifies c across rewrites.
+func KeyOf(c git.Commit) state.Key {
+	return state.Key{Email: strings.ToLower(c.MappedEmail), AuthorUnix: c.AuthorDate.Unix(), Subject: c.Subject}
+}
+
+// DefaultRemote is the remote new branches drain into: "origin" if it
+// exists, else the only remote, else "".
+func DefaultRemote(remotes []string) string {
+	for _, r := range remotes {
+		if r == "origin" {
+			return r
+		}
+	}
+	if len(remotes) == 1 {
+		return remotes[0]
+	}
+	return ""
+}
+
+// Sync reconciles q with the repository (changing q in place) and returns the
+// lanes. Callers hold the state lock and save q afterwards.
+func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot, error) {
+	branches, err := git.Branches(ctx, r.Runner, r.Dir)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	remotes, err := git.Remotes(ctx, r.Runner, r.Dir)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	def := DefaultRemote(remotes)
+
+	snap := Snapshot{Now: now}
+	outgoing := map[string]git.Commit{}
+	for _, b := range branches {
+		lane := Lane{Branch: b, Remote: b.Remote, RemoteRef: b.RemoteRef}
+		if lane.Remote == "" || lane.Remote == "." {
+			lane.Remote, lane.RemoteRef = def, ""
+		}
+		if lane.Remote != "" && lane.RemoteRef == "" {
+			lane.RemoteRef = "refs/heads/" + b.Name
+		}
+		limit := maxLane
+		args := []string{"--topo-order", "--reverse"}
+		if lane.Remote == "" {
+			limit = maxLaneNoRemote
+		}
+		args = append(args, "--max-count="+strconv.Itoa(limit+1), b.Tip)
+		if lane.Remote != "" {
+			args = append(args, "--not", "--remotes="+lane.Remote)
+		}
+		commits, err := git.Log(ctx, r.Runner, r.Dir, args...)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if len(commits) > limit {
+			commits, lane.Truncated = commits[1:], true
+		}
+		for _, c := range commits {
+			outgoing[c.ID] = c
+			lane.Commits = append(lane.Commits, LaneCommit{Commit: c})
+		}
+		snap.Lanes = append(snap.Lanes, lane)
+	}
+
+	claimed, err := reconcile(ctx, r, q, outgoing, now)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	adopt(q, snap.Lanes, claimed, now)
+	prune(q)
+	annotate(q, snap.Lanes, now)
+	return snap, nil
+}
+
+// reconcile updates the stored entries from the outgoing commits and returns
+// which outgoing commit each live entry now stands for.
+func reconcile(ctx context.Context, r Repo, q *state.Queue, outgoing map[string]git.Commit, now time.Time) (map[string]bool, error) {
+	claimed := map[string]bool{}
+	byKey := map[state.Key][]string{}
+	for id, c := range outgoing {
+		byKey[KeyOf(c)] = append(byKey[KeyOf(c)], id)
+	}
+	// First pass: entries whose commit is still outgoing under the same ID.
+	for i := range q.Entries {
+		e := &q.Entries[i]
+		if e.State == state.EntryQueued {
+			if c, ok := outgoing[e.CommitID]; ok && !claimed[e.CommitID] {
+				claimed[e.CommitID] = true
+				refresh(e, c, now)
+			}
+		}
+	}
+	for i := range q.Entries {
+		e := &q.Entries[i]
+		switch e.State {
+		case state.EntryReserved:
+			if Alive(e.PID) {
+				continue
+			}
+			// The process that reserved the slot is gone. Its commit, if it
+			// was made, carries the reserved second as its author time.
+			if id := findReserved(outgoing, claimed, e.Key); id != "" {
+				claimed[id] = true
+				e.State, e.PID = state.EntryQueued, 0
+				refresh(e, outgoing[id], now)
+				continue
+			}
+			e.State, e.PID, e.UpdatedAt = state.EntryCanceled, 0, now
+		case state.EntryQueued:
+			if claimed[e.CommitID] {
+				if c, ok := outgoing[e.CommitID]; ok && KeyOf(c) == e.Key {
+					continue // matched in the first pass
+				}
+			}
+			// Rewritten (amend, rebase, cherry-pick): same key, new ID.
+			if id := unclaimed(byKey[e.Key], claimed); id != "" {
+				claimed[id] = true
+				refresh(e, outgoing[id], now)
+				continue
+			}
+			pushed, err := onRemote(ctx, r, e.CommitID)
+			if err != nil {
+				return nil, err
+			}
+			if pushed {
+				t := now
+				e.State, e.PushedAt, e.UpdatedAt = state.EntryPushed, &t, now
+			} else {
+				e.State, e.UpdatedAt = state.EntryDropped, now
+			}
+		}
+	}
+	return claimed, nil
+}
+
+func refresh(e *state.Entry, c git.Commit, now time.Time) {
+	if e.CommitID == c.ID && e.Key == KeyOf(c) && e.ScheduledAt.Equal(c.Latest().UTC()) {
+		return
+	}
+	e.CommitID, e.Key, e.ScheduledAt, e.UpdatedAt = c.ID, KeyOf(c), c.Latest().UTC(), now
+}
+
+func findReserved(outgoing map[string]git.Commit, claimed map[string]bool, k state.Key) string {
+	for id, c := range outgoing {
+		if !claimed[id] && strings.EqualFold(c.MappedEmail, k.Email) && c.AuthorDate.Unix() == k.AuthorUnix {
+			return id
+		}
+	}
+	return ""
+}
+
+func unclaimed(ids []string, claimed map[string]bool) string {
+	for _, id := range ids {
+		if !claimed[id] {
+			return id
+		}
+	}
+	return ""
+}
+
+// onRemote reports whether a remote-tracking ref contains commit. A commit
+// that no longer exists (garbage collected) is not on a remote.
+func onRemote(ctx context.Context, r Repo, commit string) (bool, error) {
+	if commit == "" {
+		return false, nil
+	}
+	refs, err := git.RefsContaining(ctx, r.Runner, r.Dir, commit, "refs/remotes/")
+	if err != nil {
+		var ce *git.CommandError
+		if errors.As(err, &ce) {
+			return false, nil // unknown object
+		}
+		return false, err
+	}
+	return len(refs) > 0, nil
+}
+
+// adopt appends an entry for every outgoing commit no entry stands for, in
+// lane order (oldest first). Lanes without a remote are not adopted: their
+// "outgoing" commits are just recent history.
+func adopt(q *state.Queue, lanes []Lane, claimed map[string]bool, now time.Time) {
+	for _, l := range lanes {
+		if l.Remote == "" {
+			continue
+		}
+		for _, c := range l.Commits {
+			if claimed[c.ID] {
+				continue
+			}
+			claimed[c.ID] = true
+			kind := state.KindAdopted
+			if len(c.Parents) > 1 {
+				kind = state.KindMerge
+			}
+			q.Append(state.Entry{
+				Kind: kind, State: state.EntryQueued, Branch: l.Branch.Name,
+				CommitID: c.ID, Key: KeyOf(c.Commit), ScheduledAt: c.Latest().UTC(),
+				Reason: "made outside gitdrop", CreatedAt: now, UpdatedAt: now,
+			})
+		}
+	}
+}
+
+// prune drops the oldest finished entries beyond keepFinished.
+func prune(q *state.Queue) {
+	finished := 0
+	for _, e := range q.Entries {
+		if finishedState(e.State) {
+			finished++
+		}
+	}
+	excess := finished - keepFinished
+	if excess <= 0 {
+		return
+	}
+	kept := q.Entries[:0]
+	for _, e := range q.Entries {
+		if excess > 0 && finishedState(e.State) {
+			excess--
+			continue
+		}
+		kept = append(kept, e)
+	}
+	q.Entries = kept
+}
+
+func finishedState(s state.EntryState) bool {
+	return s == state.EntryPushed || s == state.EntryDropped || s == state.EntryCanceled
+}
+
+// annotate fills in each lane commit's queue data and readiness.
+func annotate(q *state.Queue, lanes []Lane, now time.Time) {
+	byID := map[string]*state.Entry{}
+	for i := range q.Entries {
+		e := &q.Entries[i]
+		if e.State == state.EntryQueued {
+			byID[e.CommitID] = e
+		}
+	}
+	for li := range lanes {
+		ready := map[string]bool{}
+		inLane := map[string]bool{}
+		for _, c := range lanes[li].Commits {
+			inLane[c.ID] = true
+		}
+		for ci := range lanes[li].Commits {
+			c := &lanes[li].Commits[ci]
+			if e := byID[c.ID]; e != nil {
+				c.Seq, c.Kind, c.Reason, c.Forced, c.PR = e.Seq, e.Kind, e.Reason, e.Forced, e.PR
+			}
+			c.Due = !c.Latest().After(now)
+			c.Ready = c.Due
+			for _, p := range c.Parents {
+				if inLane[p] && !ready[p] {
+					c.Ready = false
+				}
+			}
+			ready[c.ID] = c.Ready
+		}
+	}
+}
+
+// PushTarget returns the newest commit of the lane that may leave now, with
+// the number of lane commits pushing it would send. It walks the tip's
+// first-parent chain back to the first ready commit; readiness already
+// guarantees that commit's whole history in the lane is ready.
+func (l Lane) PushTarget() (id string, count int) {
+	if len(l.Commits) == 0 {
+		return "", 0
+	}
+	byID := map[string]LaneCommit{}
+	for _, c := range l.Commits {
+		byID[c.ID] = c
+	}
+	for cur, ok := byID[l.Branch.Tip]; ok; {
+		if cur.Ready {
+			return cur.ID, countAncestors(byID, cur.ID)
+		}
+		if len(cur.Parents) == 0 {
+			break
+		}
+		cur, ok = byID[cur.Parents[0]]
+	}
+	return "", 0
+}
+
+func countAncestors(byID map[string]LaneCommit, id string) int {
+	seen := map[string]bool{}
+	stack := []string{id}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		c, ok := byID[cur]
+		if !ok || seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		stack = append(stack, c.Parents...)
+	}
+	return len(seen)
+}
+
+// Waiting returns the lane commits that may not leave yet, oldest first.
+func (l Lane) Waiting() []LaneCommit {
+	var out []LaneCommit
+	for _, c := range l.Commits {
+		if !c.Ready {
+			out = append(out, c)
+		}
+	}
+	return out
+}

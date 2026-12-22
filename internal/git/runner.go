@@ -85,7 +85,9 @@ func (r *Runner) RunEnv(ctx context.Context, dir string, extraEnv []string, args
 	cmd.WaitDelay = 2 * time.Second
 	if trace {
 		start := time.Now()
-		defer func() { fmt.Fprintf(os.Stderr, "gitdrop trace: git %s (%s)\n", strings.Join(args, " "), time.Since(start).Round(time.Millisecond)) }()
+		defer func() {
+			fmt.Fprintf(os.Stderr, "gitdrop trace: git %s (%s)\n", strings.Join(args, " "), time.Since(start).Round(time.Millisecond))
+		}()
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
