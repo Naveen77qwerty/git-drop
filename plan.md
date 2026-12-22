@@ -222,11 +222,11 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Files:** Create `internal/git/commit.go`, `internal/git/remote.go`, tests.
 
-- [ ] Define commit metadata with object ID, parent IDs, tree ID, author identity/date, committer identity/date, and subject only where display needs it.
-- [ ] Use NUL-delimited or otherwise unambiguous Git output formats; do not parse human-formatted `git log` output.
-- [ ] Implement parent and tree inspection and branch/ref resolution.
-- [ ] Query remotes/tracking refs without fetching; the MVP must not make network calls as part of inspection.
-- [ ] Test Unicode identities/messages, unusual whitespace, missing upstream, multiple parents, and missing remote refs.
+- [x] Define commit metadata with object ID, parent IDs, tree ID, author identity/date, committer identity/date, and subject only where display needs it.
+- [x] Use NUL-delimited or otherwise unambiguous Git output formats; do not parse human-formatted `git log` output.
+- [x] Implement parent and tree inspection and branch/ref resolution.
+- [x] Query remotes/tracking refs without fetching; the MVP must not make network calls as part of inspection.
+- [x] Test Unicode identities/messages, unusual whitespace, missing upstream, multiple parents, and missing remote refs.
 
 **Acceptance for milestone:** All Git calls pass through one injectable wrapper; repository detection is read-only and correctly refuses unmodeled states.
 

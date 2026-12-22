@@ -61,6 +61,17 @@ func NewRepoAt(t testing.TB, dir string) *Repo {
 	return r
 }
 
+// NewRepoAtExisting wraps a repository that already exists at dir, for example
+// a clone. Call IsolateGit first if NewRepo was not used.
+func NewRepoAtExisting(t testing.TB, dir string) *Repo {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Repo{t: t, Dir: real}
+}
+
 // Git runs git in the repository and returns trimmed stdout; it fails the test
 // on a nonzero exit.
 func (r *Repo) Git(args ...string) string {
