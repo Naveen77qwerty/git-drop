@@ -1,4 +1,4 @@
-// Package cli wires the git-drop command line. Commands parse input and call
+// Package cli wires the gitdrop command line. Commands parse input and call
 // domain packages; they hold no scheduling or Git logic themselves.
 package cli
 
@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/Naveen77qwerty/git-drop/internal/git"
 	"github.com/spf13/cobra"
 )
 
@@ -20,6 +21,10 @@ type Options struct {
 	Out     io.Writer
 	Err     io.Writer
 	Version string
+	// Dir is the working directory commands run in. Empty means the process's.
+	Dir string
+	// Git runs the native git executable. Nil means "git" from PATH.
+	Git *git.Runner
 }
 
 func (o Options) withDefaults() Options {
@@ -35,22 +40,25 @@ func (o Options) withDefaults() Options {
 	if o.Version == "" {
 		o.Version = DefaultVersion
 	}
+	if o.Git == nil {
+		o.Git = git.NewRunner()
+	}
 	return o
 }
 
-// NewRootCommand builds the git-drop command tree.
+// NewRootCommand builds the gitdrop command tree.
 func NewRootCommand(opts Options) *cobra.Command {
 	opts = opts.withDefaults()
 
 	root := &cobra.Command{
-		Use:   "git-drop",
+		Use:   "gitdrop",
 		Short: "Schedule Git commits across days with daily limits",
-		Long: `git-drop is a local-first Git commit scheduler. It assigns commits UTC
+		Long: `gitdrop is a local-first Git commit scheduler. It assigns commits UTC
 timestamps so no day exceeds its limit, and keeps future-scheduled commits
 from being pushed early.
 
-Git runs this executable as a subcommand, so "git drop <command>" and
-"git-drop <command>" are equivalent.`,
+Anything gitdrop does not handle itself is passed to Git unchanged, so
+"gitdrop log" is "git log" and gitdrop can stand in for git day to day.`,
 		Args:          rejectUnknownCommand,
 		RunE:          func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		SilenceUsage:  true,
@@ -68,10 +76,10 @@ Git runs this executable as a subcommand, so "git drop <command>" and
 func newVersionCommand(opts Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
-		Short: "Print the git-drop version",
+		Short: "Print the gitdrop version",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "git-drop %s\n", opts.Version)
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "gitdrop %s\n", opts.Version)
 			return err
 		},
 	}

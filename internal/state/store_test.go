@@ -312,11 +312,11 @@ func TestIndependentStateDirectoriesDoNotBlock(t *testing.T) {
 
 // Child-process helper: the tests below re-run this test binary.
 func TestHelperProcess(t *testing.T) {
-	mode := os.Getenv("GIT_DROP_HELPER")
+	mode := os.Getenv("GITDROP_HELPER")
 	if mode == "" {
 		t.Skip("helper process only")
 	}
-	dir := os.Getenv("GIT_DROP_HELPER_DIR")
+	dir := os.Getenv("GITDROP_HELPER_DIR")
 	switch mode {
 	case "hold":
 		err := WithLock(context.Background(), dir, func(*Store) error {
@@ -329,7 +329,7 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(1)
 		}
 	case "add":
-		if err := addEntry(context.Background(), dir, os.Getenv("GIT_DROP_HELPER_ID"), 20*time.Millisecond); err != nil {
+		if err := addEntry(context.Background(), dir, os.Getenv("GITDROP_HELPER_ID"), 20*time.Millisecond); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -340,7 +340,7 @@ func TestHelperProcess(t *testing.T) {
 func helper(t *testing.T, mode, dir string, extra ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$")
-	cmd.Env = append(os.Environ(), "GIT_DROP_HELPER="+mode, "GIT_DROP_HELPER_DIR="+dir)
+	cmd.Env = append(os.Environ(), "GITDROP_HELPER="+mode, "GITDROP_HELPER_DIR="+dir)
 	cmd.Env = append(cmd.Env, extra...)
 	cmd.Stderr = os.Stderr
 	return cmd
@@ -381,7 +381,7 @@ func TestProcessesContendingLoseNoUpdates(t *testing.T) {
 	const n = 6
 	var cmds []*exec.Cmd
 	for i := 0; i < n; i++ {
-		c := helper(t, "add", dir, fmt.Sprintf("GIT_DROP_HELPER_ID=p%d", i))
+		c := helper(t, "add", dir, fmt.Sprintf("GITDROP_HELPER_ID=p%d", i))
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}

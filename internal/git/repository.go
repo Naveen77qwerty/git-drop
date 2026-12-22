@@ -44,7 +44,7 @@ type Repository struct {
 	Untracked bool
 }
 
-// UnsupportedError lists why a repository is outside what git-drop supports.
+// UnsupportedError lists why a repository is outside what gitdrop supports.
 type UnsupportedError struct{ Reasons []string }
 
 func (e *UnsupportedError) Error() string {

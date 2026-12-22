@@ -20,7 +20,7 @@ const (
 	UTC = "UTC"
 )
 
-// ErrUnsupportedSchema is returned for a config written by a newer git-drop.
+// ErrUnsupportedSchema is returned for a config written by a newer gitdrop.
 // The file is never modified; the user must upgrade.
 var ErrUnsupportedSchema = errors.New("unsupported config schema")
 
@@ -80,7 +80,7 @@ func Load(p Paths) (Config, error) {
 func Validate(c Config) error {
 	switch {
 	case c.SchemaVersion > SchemaVersion:
-		return fmt.Errorf("%w: schema_version %d is newer than supported version %d; upgrade git-drop",
+		return fmt.Errorf("%w: schema_version %d is newer than supported version %d; upgrade gitdrop",
 			ErrUnsupportedSchema, c.SchemaVersion, SchemaVersion)
 	case c.SchemaVersion < SchemaVersion:
 		return fmt.Errorf("%w: schema_version %d is not valid", ErrUnsupportedSchema, c.SchemaVersion)

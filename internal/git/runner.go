@@ -1,4 +1,4 @@
-// Package git runs the native Git executable and models what git-drop needs to
+// Package git runs the native Git executable and models what gitdrop needs to
 // know about repositories and commits. Git itself owns every object, ref and
 // transport operation; this package never reimplements them.
 package git
@@ -8,13 +8,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
-// Runner invokes the Git executable. Every Git call in git-drop goes through
+// Runner invokes the Git executable. Every Git call in gitdrop goes through
 // Run, so tests can substitute the executable.
 type Runner struct {
 	// Executable is the Git binary to run; a bare name is looked up on PATH.
@@ -95,7 +98,7 @@ func (r *Runner) Run(ctx context.Context, dir string, args ...string) (Result, e
 }
 
 // subcommand returns the first non-option argument as the Git subcommand name.
-// git-drop never passes global options that take a value, so this is exact.
+// gitdrop never passes global options that take a value, so this is exact.
 func subcommand(args []string) string {
 	for _, a := range args {
 		if !strings.HasPrefix(a, "-") {
@@ -113,4 +116,62 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return strings.ToValidUTF8(s[:n], "") + "…"
+}
+
+// IO is the set of streams connected to an interactive Git run. A nil stream
+// is the null device (stdin) or discarded (stdout, stderr).
+type IO struct {
+	In  io.Reader
+	Out io.Writer
+	Err io.Writer
+}
+
+// RunInteractive runs git with the caller's streams attached, for commands
+// that talk to the user (an editor, a pager, hook output, a signing prompt) and
+// for passing commands straight through.
+//
+// Unlike Run, the environment is inherited untouched (so the user's locale and
+// pager settings apply) with extraEnv added. A nonzero exit is not an error:
+// Git has already reported it on the user's streams, so the exit status is
+// returned for the caller to act on or mirror. A process killed by a signal
+// reports 128 plus the signal number. The error is non-nil only if Git could
+// not be run or ctx ended first.
+//
+// While Git runs, SIGINT and SIGQUIT are ignored here: the terminal delivers
+// them to the whole process group, and the child decides what an interrupt
+// means (a pager quits, an editor keeps going).
+func (r *Runner) RunInteractive(ctx context.Context, dir string, streams IO, extraEnv []string, args ...string) (int, error) {
+	sub := subcommand(args)
+	if dir == "" {
+		return -1, fmt.Errorf("git %s: a working directory is required", sub)
+	}
+	cmd := exec.CommandContext(ctx, r.Executable, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = streams.In, streams.Out, streams.Err
+	cmd.WaitDelay = 2 * time.Second
+
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGQUIT)
+	defer signal.Stop(signals)
+	go func() {
+		for range signals {
+		}
+	}()
+
+	err := cmd.Run()
+	if err == nil {
+		return 0, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return -1, fmt.Errorf("git %s: %w", sub, ctxErr)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal()), nil
+		}
+		return exitErr.ExitCode(), nil
+	}
+	return -1, fmt.Errorf("git %s: cannot run %s: %w", sub, r.Executable, err)
 }

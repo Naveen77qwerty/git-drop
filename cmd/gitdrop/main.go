@@ -1,4 +1,4 @@
-// Command git-drop is the git-drop executable, also reachable as "git drop".
+// Command gitdrop is the gitdrop executable.
 package main
 
 import (
@@ -11,11 +11,10 @@ import (
 var version = cli.DefaultVersion
 
 func main() {
-	root := cli.NewRootCommand(cli.Options{
+	os.Exit(cli.Main(cli.Options{
 		In:      os.Stdin,
 		Out:     os.Stdout,
 		Err:     os.Stderr,
 		Version: version,
-	})
-	os.Exit(cli.Execute(root, os.Stderr))
+	}, os.Args[1:]))
 }

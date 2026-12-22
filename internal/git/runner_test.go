@@ -1,13 +1,16 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -90,8 +93,8 @@ func TestSuccessHasZeroExitCode(t *testing.T) {
 
 func TestLocaleIsStableAndOtherEnvIsInherited(t *testing.T) {
 	t.Setenv("LC_ALL", "de_DE.UTF-8")
-	t.Setenv("GIT_DROP_TEST_MARKER", "kept")
-	exe := fakeGit(t, `echo "$LC_ALL $GIT_DROP_TEST_MARKER"`)
+	t.Setenv("GITDROP_TEST_MARKER", "kept")
+	exe := fakeGit(t, `echo "$LC_ALL $GITDROP_TEST_MARKER"`)
 	res, err := (&Runner{Executable: exe}).Run(context.Background(), t.TempDir(), "x")
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +133,7 @@ func TestMissingExecutable(t *testing.T) {
 	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "git") {
 		t.Errorf("err = %v", err)
 	}
-	_, err = (&Runner{Executable: "git-drop-definitely-not-installed"}).Run(context.Background(), t.TempDir(), "status")
+	_, err = (&Runner{Executable: "gitdrop-definitely-not-installed"}).Run(context.Background(), t.TempDir(), "status")
 	if !errors.Is(err, exec.ErrNotFound) {
 		t.Errorf("err = %v, want exec.ErrNotFound", err)
 	}
@@ -149,5 +152,85 @@ func TestDefaultRunnerUsesRealGit(t *testing.T) {
 	var ce *CommandError
 	if !errors.As(err, &ce) || ce.ExitCode != 128 || !strings.Contains(ce.Stderr, "not a git repository") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRunInteractiveForwardsStdioAndEnvironment(t *testing.T) {
+	t.Setenv("LC_ALL", "POSIX")
+	exe := fakeGit(t, `read line; echo "out:$line:$EXTRA:$LC_ALL"; echo "err:$1" >&2`)
+	var out, errOut bytes.Buffer
+	code, err := (&Runner{Executable: exe}).RunInteractive(context.Background(), t.TempDir(),
+		IO{In: strings.NewReader("typed\n"), Out: &out, Err: &errOut}, []string{"EXTRA=added"}, "log")
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if got := out.String(); got != "out:typed:added:POSIX\n" {
+		t.Errorf("stdout = %q (the user's locale must be left alone)", got)
+	}
+	if errOut.String() != "err:log\n" {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+func TestRunInteractiveReportsExitCodeWithoutAnError(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want int
+	}{{`exit 0`, 0}, {`exit 1`, 1}, {`exit 128`, 128}, {`kill -TERM $$`, 128 + 15}} {
+		code, err := (&Runner{Executable: fakeGit(t, tc.body)}).RunInteractive(context.Background(), t.TempDir(), IO{}, nil, "x")
+		if err != nil || code != tc.want {
+			t.Errorf("%q: code=%d err=%v, want code %d and no error", tc.body, code, err, tc.want)
+		}
+	}
+}
+
+func TestRunInteractiveErrors(t *testing.T) {
+	r := &Runner{Executable: fakeGit(t, `exec sleep 30`)}
+	if _, err := r.RunInteractive(context.Background(), "", IO{}, nil, "x"); err == nil {
+		t.Error("an empty directory must be rejected")
+	}
+	if _, err := (&Runner{Executable: "git-drop-definitely-not-installed"}).RunInteractive(context.Background(), t.TempDir(), IO{}, nil, "x"); !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("err = %v, want exec.ErrNotFound", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := r.RunInteractive(ctx, t.TempDir(), IO{}, nil, "x"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want deadline exceeded", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Error("process was not stopped promptly")
+	}
+}
+
+func TestRunInteractiveSurvivesInterruptWhileTheChildRuns(t *testing.T) {
+	// Ctrl-C reaches the whole process group; the child (a pager, an editor)
+	// decides what to do. The wrapper must neither die nor lose the exit code.
+	// Without the handler, SIGINT would terminate this test process.
+	stop := filepath.Join(t.TempDir(), "stop")
+	exe := fakeGit(t, `echo ready; while [ ! -e "`+stop+`" ]; do sleep 0.02; done; exit 42`)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	done := make(chan int, 1)
+	go func() {
+		code, _ := (&Runner{Executable: exe}).RunInteractive(context.Background(), t.TempDir(), IO{Out: pw}, nil, "x")
+		pw.Close()
+		done <- code
+	}()
+	if _, err := io.ReadFull(pr, make([]byte, 6)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := os.WriteFile(stop, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 42 {
+		t.Errorf("exit code = %d, want 42", code)
 	}
 }

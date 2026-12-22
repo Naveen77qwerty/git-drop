@@ -1,4 +1,4 @@
-// Package config defines git-drop's per-user configuration: where it lives,
+// Package config defines gitdrop's per-user configuration: where it lives,
 // its schema, validation and precedence rules.
 package config
 
@@ -8,19 +8,19 @@ import (
 )
 
 const (
-	appDir     = "git-drop"
+	appDir     = "gitdrop"
 	configName = "config.json"
 
 	// EnvConfigDir and EnvStateDir override the config and state directories.
-	EnvConfigDir = "GIT_DROP_CONFIG"
-	EnvStateDir  = "GIT_DROP_STATE"
+	EnvConfigDir = "GITDROP_CONFIG"
+	EnvStateDir  = "GITDROP_STATE"
 )
 
 // Env looks up an environment variable, like os.LookupEnv. Injecting it keeps
 // path resolution testable without touching the real environment.
 type Env func(key string) (value string, ok bool)
 
-// Paths are the resolved locations of git-drop's config and mutable state.
+// Paths are the resolved locations of gitdrop's config and mutable state.
 type Paths struct {
 	ConfigDir  string // directory holding the config file
 	ConfigFile string // ConfigDir/config.json
@@ -29,7 +29,7 @@ type Paths struct {
 
 // DefaultPaths resolves config and state locations.
 //
-// Order for each directory: the GIT_DROP_CONFIG / GIT_DROP_STATE override, then
+// Order for each directory: the GITDROP_CONFIG / GITDROP_STATE override, then
 // $XDG_CONFIG_HOME / $XDG_STATE_HOME (ignored when empty or relative, per the
 // XDG spec), then ~/.config and ~/.local/state. An override that is set but
 // empty or relative is an error because it would make state identity depend on

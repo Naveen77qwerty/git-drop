@@ -1,4 +1,4 @@
-// Package state persists git-drop's mutable data (ledger, registry, recovery
+// Package state persists gitdrop's mutable data (ledger, registry, recovery
 // records) as versioned JSON with atomic replacement and cross-process locking.
 package state
 

@@ -55,9 +55,9 @@ func TestErrorMessageAndUnwrap(t *testing.T) {
 }
 
 func TestWithHint(t *testing.T) {
-	err := WithHint(SafetyError("push refused"), "run `git drop status`")
+	err := WithHint(SafetyError("push refused"), "run `gitdrop status`")
 	var de *Error
-	if !errors.As(err, &de) || de.Hint != "run `git drop status`" {
+	if !errors.As(err, &de) || de.Hint != "run `gitdrop status`" {
 		t.Fatalf("hint not attached: %#v", err)
 	}
 	if KindOf(err) != KindSafety {
@@ -95,7 +95,7 @@ func execute(t *testing.T, mutate func(*cobra.Command), args ...string) (code in
 
 func TestExecuteSuccessReturnsZero(t *testing.T) {
 	code, out, errOut := execute(t, nil, "version")
-	if code != 0 || errOut != "" || !strings.Contains(out, "git-drop v") {
+	if code != 0 || errOut != "" || !strings.Contains(out, "gitdrop v") {
 		t.Errorf("code=%d out=%q err=%q", code, out, errOut)
 	}
 }

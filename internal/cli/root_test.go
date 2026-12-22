@@ -26,7 +26,7 @@ func TestRootHelp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("help returned error: %v", err)
 	}
-	for _, want := range []string{"git drop", "git-drop", "version"} {
+	for _, want := range []string{"gitdrop", "version"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help output missing %q:\n%s", want, out)
 		}
@@ -38,7 +38,7 @@ func TestVersionCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version returned error: %v", err)
 	}
-	if strings.TrimSpace(out) != "git-drop test-version" {
+	if strings.TrimSpace(out) != "gitdrop test-version" {
 		t.Errorf("unexpected version output: %q", out)
 	}
 }
@@ -50,7 +50,7 @@ func TestDefaultVersionIsDev(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out.String()) != "git-drop dev" {
+	if strings.TrimSpace(out.String()) != "gitdrop dev" {
 		t.Errorf("unexpected default version output: %q", out.String())
 	}
 }

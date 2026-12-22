@@ -16,9 +16,9 @@ const (
 	KindOther ErrorKind = iota
 	// KindUsage is a malformed command line: unknown command, flag or argument.
 	KindUsage
-	// KindState is a problem with git-drop's config, ledger or other state.
+	// KindState is a problem with gitdrop's config, ledger or other state.
 	KindState
-	// KindUnsupported is a Git workflow git-drop refuses to handle.
+	// KindUnsupported is a Git workflow gitdrop refuses to handle.
 	KindUnsupported
 	// KindGit is a failed native Git command.
 	KindGit
@@ -80,7 +80,7 @@ func StateError(msg string, cause error) error {
 	return &Error{Kind: KindState, Msg: msg, Err: cause}
 }
 
-// UnsupportedError reports a Git workflow that git-drop refuses to handle.
+// UnsupportedError reports a Git workflow that gitdrop refuses to handle.
 func UnsupportedError(msg string) error { return &Error{Kind: KindUnsupported, Msg: msg} }
 
 // GitError reports a failed native Git command, wrapping its cause.
@@ -148,8 +148,14 @@ func Execute(root *cobra.Command, errOut io.Writer) int {
 	if err == nil {
 		return 0
 	}
+	return report(err, cmd, errOut)
+}
+
+// report prints err (and, for usage errors, cmd's usage) and returns the exit
+// status for its kind.
+func report(err error, cmd *cobra.Command, errOut io.Writer) int {
 	kind := KindOf(err)
-	fmt.Fprintf(errOut, "git-drop: %v\n", err)
+	fmt.Fprintf(errOut, "gitdrop: %v\n", err)
 	if hint := hintOf(err); hint != "" {
 		fmt.Fprintf(errOut, "hint: %s\n", hint)
 	}

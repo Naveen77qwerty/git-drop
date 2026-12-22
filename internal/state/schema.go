@@ -32,7 +32,7 @@ func (s EntryStatus) valid() bool {
 	return false
 }
 
-// Entry records one scheduled commit. git-drop creates the commit with its
+// Entry records one scheduled commit. gitdrop creates the commit with its
 // final author and committer dates (both equal to ScheduledAt), so dates are
 // never rewritten afterwards and commit IDs never change. CommitID, ParentID
 // and TreeID are only known once the commit exists and are empty while the

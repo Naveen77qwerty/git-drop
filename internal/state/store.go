@@ -19,7 +19,7 @@ const (
 )
 
 // ErrUnsupportedSchema is returned for a state file written by a newer
-// git-drop. Such files are never modified.
+// gitdrop. Such files are never modified.
 var ErrUnsupportedSchema = errors.New("unsupported state schema")
 
 // Store reads and writes the state documents in one state directory. It is
@@ -154,7 +154,7 @@ func readVersion(path string) (int, error) {
 func checkVersion(v int) error {
 	switch {
 	case v > SchemaVersion:
-		return fmt.Errorf("%w: schema_version %d is newer than supported version %d; upgrade git-drop",
+		return fmt.Errorf("%w: schema_version %d is newer than supported version %d; upgrade gitdrop",
 			ErrUnsupportedSchema, v, SchemaVersion)
 	case v < SchemaVersion:
 		return fmt.Errorf("%w: schema_version %d is not valid", ErrUnsupportedSchema, v)
