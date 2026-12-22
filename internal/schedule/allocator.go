@@ -88,7 +88,7 @@ func finish(req CommitRequest, p Policy, occ occupancy, now, d time.Time, reason
 		ScheduledAt: at.UTC(),
 		Reason:      reason,
 		Bypassed:    req.Force && wasFull,
-		Rewrite:     !at.Equal(now),
+		SetDates:    !at.Equal(now),
 		Usage:       newUsage(d, count, p.Limit),
 	}
 }

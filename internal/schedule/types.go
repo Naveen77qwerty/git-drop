@@ -78,7 +78,7 @@ type Reason string
 
 const (
 	// ReasonNow: capacity remains today, so the commit keeps the current time
-	// and its dates need no rewriting.
+	// and no explicit dates are needed.
 	ReasonNow Reason = "now"
 	// ReasonOverflow: today is full, so the commit moved to the next UTC day
 	// with capacity, at the first free spread-out slot.
@@ -93,9 +93,10 @@ type Allocation struct {
 	Reason      Reason
 	// Bypassed is true when Force was used on a day that was already full.
 	Bypassed bool
-	// Rewrite is true when ScheduledAt differs from the request's Now, so the
-	// commit's dates must be changed.
-	Rewrite bool
+	// SetDates is true when ScheduledAt differs from the request's Now, so the
+	// commit must be created with explicit author and committer dates. When
+	// false the commit simply keeps the real current time.
+	SetDates bool
 	// Usage is the chosen day's usage including this commit (unless forced).
 	Usage Usage
 }

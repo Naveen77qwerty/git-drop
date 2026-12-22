@@ -4,7 +4,7 @@
 
 **Goal:** Build a Linux-first, local-first Go CLI that schedules supported Git commits against a configurable daily limit and prevents pushes from sending commits before their scheduled UTC time.
 
-**Architecture:** `git-drop` is both a direct CLI and Git's `git drop` subcommand. It invokes the native Git executable with argument arrays, never edits Git objects or refs behind Git's back, and stores configuration, reservations, ledger entries, and recovery records as versioned JSON in per-user state. Managed `pre-commit`, `post-commit`, and `pre-push` hooks are small dispatchers into the executable; the CLI packages own validation, scheduling, and safety decisions. Pure scheduling and push-selection logic is separated from Git and filesystem effects so it can be tested deterministically.
+**Architecture:** `git-drop` is both a direct CLI and Git's `git drop` subcommand. It invokes the native Git executable with argument arrays, never edits Git objects or refs behind Git's back, and stores configuration, reservations, ledger entries, and recovery records as versioned JSON in per-user state. `git drop commit` runs the real `git commit` with its final author and committer dates already set, so nothing is rewritten afterwards; a managed `pre-push` hook is a small dispatcher into the executable that guards plain `git push`. The CLI packages own validation, scheduling, and safety decisions. Pure scheduling and push-selection logic is separated from Git and filesystem effects so it can be tested deterministically.
 
 **Tech Stack:** Go, Cobra, native Git subprocesses, versioned JSON, Linux advisory file locking, Go standard library testing. No database, daemon, hosted service, or GitHub API.
 
@@ -16,34 +16,26 @@ These choices make the existing README implementable. Revisit them explicitly if
 
 - Naming (decided): executable `git-drop`, invoked as `git drop`; project and Go module `gitdrop`. The earlier `git-drip` spelling is retired.
 - Caps are configurable at every level (decided): a global default `daily_limit` applies to each registered repository, and a repository may override it. Every repository starts at 20 and changes only by its own override. There is no cross-repository total. A single global state lock still serializes reservations across repositories.
-- Treat **committer date** as the scheduling date and push eligibility timestamp. Preserve author name, email, and author date. GitHub contribution display may use different eligibility rules and is not guaranteed.
+- **Dates (decided):** `git drop commit` runs the real `git commit` with `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` both set to the allocated UTC time, so the commit is created already carrying its final dates. Nothing is amended or rewritten afterwards and commit IDs never change. To GitHub (or any remote) it is simply a commit made at that time, so which of the two dates a site displays no longer matters. Commits made with plain `git commit` are untouched and are picked up ("refreshed") into the ledger the next time git-drop runs.
 - Count a scheduled or completed ordinary commit against exactly one UTC calendar date. A day is `00:00:00` through `23:59:59.999999999` UTC.
-- **Allocation rule (decided):** while today (UTC) is under its limit a commit keeps its real time and needs no rewriting. When today is full the commit goes to the next UTC day with capacity (tomorrow, else the day after, and so on, up to 3650 days) at the first free spread-out slot: 00:00 UTC, then one hour apart. If the limit would not fit at one-hour spacing (limit above 24) the spacing shrinks to `24h/limit` so the cap is never exceeded.
+- **Allocation rule (decided):** while today (UTC) is under its limit a commit keeps its real time and needs no explicit dates. When today is full the commit goes to the next UTC day with capacity (tomorrow, else the day after, and so on, up to 3650 days) at the first free spread-out slot: 00:00 UTC, then one hour apart. If the limit would not fit at one-hour spacing (limit above 24) the spacing shrinks to `24h/limit` so the cap is never exceeded.
 - **User chooses date and time (decided):** when a commit overflows, the commit flow prompts for the date and time and offers the rule above as the default. A date alone takes the first free slot on that day; a date and time is used exactly. An explicit date at its limit is refused with a message naming the date and limit, never silently moved. Dates and times in the past are refused. With no terminal (for example a commit made from an IDE) the default is used without prompting. The prompt itself belongs to the commit flow (Task 7); the scheduler only supplies the default and validates the answer.
 - A reservation consumes capacity while pending, committed, or awaiting recovery. Canceling a reservation frees capacity only after confirming no associated commit was created.
 - The default daily cap is **20 commits per UTC day** per repository (decided). It is configurable, must be a positive integer, and can be changed globally or per repository. Existing commits that were not created through git-drop are not retroactively counted in the MVP.
 - The MVP supports only ordinary, single-parent commits on a named branch in a non-bare, non-shallow repository with no merge/cherry-pick/rebase/amend in progress. Unsupported operations fail before changing refs or state, except for the documented reservation record that can be safely canceled.
-- Managed `pre-commit` validates and reserves; managed `post-commit` verifies the new commit, applies its scheduled committer date if needed, and finalizes the ledger. Managed `pre-push` is the safety net for ordinary `git push`; `git drop push` computes an explicit safe ref update. Hooks can be bypassed or removed, so local enforcement cannot protect against a deliberately bypassed hook.
-- If a hook lifecycle cannot be proven recoverable after interruption, stop and record a recovery condition. Never silently make a second commit, reset a branch, delete user data, or discard the original commit.
+- Commit scheduling does not use commit hooks. The only managed hook is `pre-push`, the safety net for an ordinary `git push` (it refuses commits dated in the future); `git drop push` computes an explicit safe ref update. Hooks can be bypassed or removed (for example `git push --no-verify`), so local enforcement cannot protect against a deliberately bypassed hook, and plain `git commit` cannot be scheduled because nothing intercepts it.
+- If an interrupted `git drop commit` cannot be proven recoverable, stop and record a recovery condition. Never silently make a second commit, reset a branch, delete user data, or discard a commit.
 - Network access is not used by the application except when the user invokes a push and native Git contacts the configured remote.
 - Automated tests use temporary local bare remotes. Real-remote and commit-timing checks (for example how GitHub shows scheduled dates) run only against the user's dedicated GitHub test account, never their main account. Credentials are requested from the user when first needed and are never written to the repo, plan or logs.
-- The README's `schedule --date` and `force -m` names are retained, but their exact interaction with the cap is defined below: `schedule` explicitly picks a UTC date and must reserve capacity there; `force` bypasses the cap but is marked as an override in the ledger and still goes through recovery and push checks.
+- Command names (decided): `git drop commit` creates a scheduled commit and takes `--date YYYY-MM-DD [--at HH:MM]` to choose the time without the prompt; `git drop force -m MESSAGE` is a commit that bypasses the cap and is marked as an override in the ledger. Changing the date of an already-created commit needs an amend that changes its ID, so `git drop schedule` is not part of the MVP and may come later for the unpushed tip commit only.
 
-## Open design questions (need the user's decision)
+## Running when the computer is off (decided)
 
-### Running when the computer is off
+Nothing on a powered-off machine can run, but nothing needs to: every commit is created with its final dates at commit time, so a commit scheduled for 02:00 yesterday already says 02:00 yesterday when the machine boots. Nothing is re-dated after start-up; only the push has to catch up.
 
-Nothing on the machine can run at a scheduled time if the machine is off. The proposal below avoids needing it to.
-
-- **Likely not needed: pushing at the exact time.** GitHub's contribution graph places a commit by its own timestamp, not by when it was pushed (to be verified with the test account, see below). A commit scheduled for yesterday and pushed this morning should still appear on yesterday. What matters is that future-dated commits are not pushed *before* their time. So the tool only has to run at some point *after* the scheduled time.
-- **Proposal: catch-up on start-up.** Add a one-shot command, for example `git drop push --all-due`, that pushes every due commit in every registered repository. Install a systemd *user* timer (`OnCalendar=hourly`, `Persistent=true`) that runs it. `Persistent=true` makes systemd run a missed activation once when the machine next boots or the user logs in, so nothing is lost while the machine is off. This is a timer that launches a short-lived command, not a resident daemon, so it fits the no-daemon constraint. `git drop init --global` would offer to install it, and `doctor` would check it.
-- **Only if on-time pushes while the machine is off are truly required** (for example the machine is off for days and the pushed time matters): run the same one-shot command on an always-on machine (a small VPS or a Raspberry Pi), or push future commits to a private staging branch and have a scheduled GitHub Actions workflow advance the real branch when each commit is due. Both add moving parts and a hosted component, so they are a later, optional phase, and the Actions variant is GitHub-specific.
-
-Decision needed: is a catch-up push after the machine comes back acceptable?
-
-### Which date does the GitHub graph use?
-
-Task 0.1 assumed the *committer* date is the scheduling date and the author date is preserved. GitHub's contribution graph may use the *author* date. If so, rewriting only the committer date would not move a commit on the graph. This must be checked against the test account before Task 7: make commits with differing author and committer dates, push, and see which date the graph uses. The result decides whether Task 7 rewrites the author date too, and what `Entry.AuthorDate` means in the ledger.
+- **Catch-up:** a one-shot command, `git drop push --all-due`, pushes every due commit in every registered repository (the push guard still withholds anything dated in the future). A systemd *user* timer (`OnCalendar=hourly`, `Persistent=true`) runs it; `Persistent=true` makes systemd run a missed activation once when the machine next boots or the user logs in. It is a short-lived command, not a daemon. `git drop init --global` offers to install the timer and `doctor` checks it. This is planned work, not in the early milestones.
+- **Servers:** the same one-shot command suits an always-on machine. A server can hold a private staging remote that receives future-dated commits, with a cron or timer job running `git drop push --all-due` towards GitHub when each commit is due. State is plain local files, so this needs no extra component. It is a later, optional phase.
+- **Assumption to verify with the test account:** GitHub places a commit on the contribution graph by its own timestamp, not by when it was pushed. Both dates carry the same time, so it does not matter which one GitHub reads.
 
 ## Global Constraints
 
@@ -56,7 +48,7 @@ Task 0.1 assumed the *committer* date is the scheduling date and the author date
 - Do not install or change hooks without `git drop init --local`; do not remove user data during ordinary uninstall.
 - Inspect all outgoing commits for push safety. Checking only the branch tip is insufficient.
 - Refuse ambiguous or unsupported workflows before mutating refs. Explain the specific unsupported condition and a safe next step.
-- Rewriting committer dates changes commit IDs. Descendants, signatures, tags, branches, remotes, and collaborators may be affected; document this clearly.
+- Commit dates are set when the commit is created, so commit IDs never change. Any later change to a commit's date (a possible future `schedule` command) is an amend that changes its ID and affects descendants, signatures, tags, branches, remotes and collaborators; document this clearly if it is ever added.
 - Do not promise GitHub contribution squares. Email association, repository eligibility, branch eligibility, and GitHub processing are outside this tool's control.
 - Scheduling can target any future UTC date and time (decided), automatically or via `schedule --date` with an optional `--at`.
 - Git-compatible passthrough (branch, checkout, revert and so on), keyword-triggered push-everything, remote-conflict resolution (choose cloud, local Git, or git-drop version) and a VS Code extension/UI are **planned but not in the MVP**; each needs its own design milestone before implementation. The README lists them under planned behavior.
@@ -65,10 +57,10 @@ Task 0.1 assumed the *committer* date is the scheduling date and the author date
 ## Review Focus
 
 - **Existing hook content:** existing hooks must not be overwritten, silently skipped, or lost during uninstall. Tests must cover executable and non-executable hooks, symlinks, custom `core.hooksPath`, and user-edited managed hooks.
-- **Crash during commit scheduling:** a process can stop after reservation, after Git creates the commit, after amend, or before ledger finalization. Tests must exercise each transition and show deterministic `doctor`/recovery behavior.
+- **Crash during commit scheduling:** a process can stop after the reservation is written but before Git commits, after Git commits but before the ledger is finalized, or while the user is still in the commit editor. Tests must exercise each point and show deterministic `doctor`/recovery behavior.
 - **Concurrency:** two repos can attempt a commit at once and both observe capacity. A multiprocess test must prove the global lock permits only available reservations.
 - **Outgoing history:** a safe tip can have an unsafe ancestor; a remote tracking ref can be absent or stale. Tests must cover full outgoing ranges, remote ambiguity, and each push refspec the MVP accepts.
-- **Git behavior variations:** detached HEAD, shallow clones, linked worktrees, unusual hooks paths, identity/date overrides, signoff, signing, and in-progress operations may change hook behavior. For each unsupported condition, prove refusal happens before avoidable mutation and leaves a recoverable record if mutation already began.
+- **Git behavior variations:** detached HEAD, shallow clones, linked worktrees, unusual hooks paths, user `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` in the environment, signoff, signing, commit options git-drop refuses, and in-progress operations. For each unsupported condition, prove refusal happens before avoidable mutation and leaves a recoverable record if mutation already began.
 
 ---
 
@@ -82,8 +74,8 @@ Task 0.1 assumed the *committer* date is the scheduling date and the author date
 - `internal/state/`: state paths, schemas, locks, atomic file writes, global repository registry, ledger, reservations, recovery transitions.
 - `internal/git/`: subprocess runner and typed Git queries. No shell command strings and no direct Git object/ref format implementation.
 - `internal/schedule/`: pure UTC usage/allocation calculations.
-- `internal/hooks/`: hook lifecycle, hook script content, ownership markers, snapshots and restore logic.
-- `internal/commit/`: supported commit validation and transaction orchestration around hooks/Git/state.
+- `internal/hooks/`: the managed `pre-push` hook: script content, ownership markers, snapshots and restore logic.
+- `internal/commit/`: `git drop commit` argument validation and the reserve, commit, finalize transaction around Git and state.
 - `internal/push/`: outgoing commit enumeration, eligibility checks, safe refspec construction, pre-push input parsing.
 - `internal/recovery/`: recovery inspection and explicit repair actions; only create this package if task 7's interfaces warrant it, otherwise keep recovery in `internal/commit`.
 - `internal/testutil/`: temporary Git repository helpers shared by integration tests, if duplication appears across packages.
@@ -106,15 +98,21 @@ Fields: canonical repository root, stable repository identifier (derive from nor
 
 ### Ledger entry
 
-Fields: stable entry ID, repository ID/root, commit object ID once created, original parent and tree IDs, author identity/date, original committer identity/date, scheduled committer timestamp, status, creation/update times, allocation reason, and whether the cap was bypassed through `force`. Status values: `reserved`, `committed`, `recovery_required`, `canceled`. Entries are append/update records; never infer that an unknown commit belongs to the scheduler based on date alone.
+Fields: stable entry ID, repository root, commit object ID (once created), parent and tree IDs (once created), scheduled UTC timestamp (this is both the author and the committer date of the commit), status, allocation reason, whether the cap was bypassed through `force`, and creation/update times. Status values: `reserved`, `committed`, `recovery_required`, `canceled`. The commit object itself is the source of truth for author, committer and message, so none of that is duplicated. Never infer that an unknown commit belongs to the scheduler based on date alone; commits made with plain `git commit` are adopted explicitly (Task 7.4).
 
 ### Reservation/recovery record
 
-Fields: operation ID, entry ID, start time, expected HEAD and branch, expected parent/tree, commit mode, recorded transition, and enough original metadata to restore or explain the operation. Persist transitions before moving to the next irreversible operation. Never store commit message contents unless recovery truly requires it; prefer the already-created Git object as the source of message/tree data.
+Fields: operation ID, entry ID, repository root, start time, branch, expected HEAD, commit mode, recorded transition, and the new commit ID once known. Persist each transition before moving to the next. Never store commit message contents; the Git object is the source of that data.
 
 ### Required transaction states
 
-`validated -> reserved -> commit_created -> date_adjusted -> finalized` is the successful sequence. Failure before `commit_created` can cancel a reservation after verifying HEAD is unchanged. Failure after `commit_created` becomes `recovery_required` unless the commit is already finalized. Recovery must inspect HEAD and object IDs before acting; it must never assume the branch still points where it did at reservation time.
+`reserved -> commit_created -> finalized` is the successful sequence for `git drop commit`:
+
+1. Under the state lock: allocate, then write the `reserved` entry and record (this consumes capacity). Release the lock; Git may now wait on an editor, a hook or a signing prompt.
+2. Run native `git commit` with both dates set (unless the commit simply keeps the current time).
+3. Under the lock: verify the new HEAD (parent is the expected HEAD, dates are the scheduled time), record the commit ID, mark the entry `committed`, and remove the record.
+
+Failure before Git creates a commit (a failing user hook, an aborted editor, nothing to commit) cancels the reservation after verifying HEAD is unchanged. A crash leaves the record behind; recovery must inspect HEAD and object IDs before acting and must never assume the branch still points where it did at reservation time.
 
 ---
 
@@ -256,7 +254,7 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Files:** `internal/schedule/types.go`, `internal/schedule/usage.go`, tests. **Done.**
 
-**Interfaces (as built):** `CommitRequest{RepositoryID, Now, Date *time.Time, At *time.Duration, Force}`; `LedgerItem{RepositoryID, ScheduledAt, Status, Force}`; `Policy{Limit, Spacing}`; `Usage{Date, Count, Limit, Remaining}`; `Allocation{ScheduledAt, Reason, Bypassed, Rewrite, Usage}`. Limits are per repository, so items and requests carry a repository ID.
+**Interfaces (as built):** `CommitRequest{RepositoryID, Now, Date *time.Time, At *time.Duration, Force}`; `LedgerItem{RepositoryID, ScheduledAt, Status, Force}`; `Policy{Limit, Spacing}`; `Usage{Date, Count, Limit, Remaining}`; `Allocation{ScheduledAt, Reason, Bypassed, SetDates, Usage}`. Limits are per repository, so items and requests carry a repository ID.
 
 - [x] Normalize all time inputs to UTC; reject zero timestamps and invalid dates or times of day.
 - [x] Count `reserved`, `committed` and `recovery_required` non-forced entries for the day; exclude canceled entries and forced entries from cap consumption.
@@ -272,7 +270,7 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 **Interfaces (as built):** `DailyUsage(items, repositoryID, date, limit) Usage`; `Allocate(req, items, policy) (Allocation, error)`.
 
 - [x] Pure: no filesystem, clock, Git, environment or logging; the current time is passed in.
-- [x] Returns timestamp, reason (`now`, `overflow`, `requested`), whether the cap was bypassed, and whether the commit's dates must be rewritten; the caller persists it.
+- [x] Returns timestamp, reason (`now`, `overflow`, `requested`), whether the cap was bypassed, and `SetDates` (the commit needs explicit author and committer dates because the time is not now); the caller persists it.
 - [x] Search horizon of 3650 days using calendar-day iteration; fails with `ErrHorizon`.
 - [x] Tests run the same scenarios under several local timezones around DST changes and require identical results.
 - [x] Invariant test: after any mix of natural, explicit and forced allocations, no day has more non-forced active entries than the limit.
@@ -336,10 +334,10 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 ### Task 6.1: Decide hook ownership and backup format
 
-**Files:** Create `internal/hooks/types.go`, `internal/hooks/manager.go`, tests, `docs/supported-workflows.md`.
+**Files:** Create `internal/hooks/types.go`, `internal/hooks/manager.go`, tests, `docs/supported-workflows.md`. Note: `.gitignore` currently ignores `/docs/**`; change it before adding these files.
 
 - [ ] Use the effective repository hooks directory from `core.hooksPath`; if relative, resolve according to Git's documented semantics or refuse if ambiguous.
-- [ ] Install only hook filenames required by the MVP: `pre-commit`, `post-commit`, and `pre-push`.
+- [ ] Install only the hook the MVP needs: `pre-push`. Commit scheduling is done by `git drop commit`, not by commit hooks.
 - [ ] Add a unique marker comment and version to each managed hook. Hook content should only locate and execute `git-drop hook <hook-name>`, forwarding arguments and exit status.
 - [ ] Never overwrite a non-managed hook. Initial MVP behavior for existing hooks: refuse and explain the user must manually combine or move it; do not attempt arbitrary shell chaining.
 - [ ] Record hashes and backups for managed hooks before future updates. If a managed hook was edited by the user, uninstall refuses to remove it unless `--force-hooks` is explicit and prints the exact file path.
@@ -366,55 +364,54 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 ---
 
-## Milestone 7: Commit scheduling, metadata rewrite, and recovery
+## Milestone 7: Commit scheduling and recovery
 
-This is the highest-risk milestone. Implement the state machine in small increments, keeping the transaction state explicit and testing crash points before adding convenience commands.
+`git drop commit` allocates a timestamp and then runs the real `git commit` with both dates already set to it. There is no commit hook, no amend and no later rewrite, so commit IDs never change. The risk is confined to the short window between writing the reservation and finalizing it; every crash point inside it must be recoverable. Implement the transaction in small increments and test the crash points before adding convenience commands.
 
-### Task 7.1: Validate a supported commit before reserving
+### Task 7.1: Run Git with the user's terminal attached
 
-**Files:** Create `internal/commit/validate.go`, tests; add `git drop hook pre-commit` command.
+**Files:** extend `internal/git/runner.go`, tests.
 
-- [ ] Require global init, local registration, managed hook ownership, non-bare repo, non-shallow repo, named branch, one known parent, clean merge state, and no operation in progress.
-- [ ] Check the index/tree state that will be committed; allow normal staged changes and permit unstaged/untracked changes only if the Git commit semantics are understood. For the first MVP, refuse if unstaged or untracked changes exist to avoid surprising what enters the commit.
-- [ ] Detect `--amend`, merge, rebase, cherry-pick, and other unsupported commit modes from environment/operation state where possible; refuse ambiguous hook invocations.
-- [ ] Preserve the user's configured identity/date behavior; determine how `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `--date`, signing, and signoff options are handled. MVP policy: refuse explicit date override or signing until integration can preserve and verify them; support signoff only if the final message is captured unambiguously.
-- [ ] Allocate a slot and atomically write a `reserved` ledger item and recovery record before Git creates the commit.
-- [ ] If validation fails, no reservation is written. If reservation write fails, the hook blocks commit and gives a clear error.
-- [ ] Test all allowed/refused repository states and assert refs/index/worktree are unchanged on refusal.
+- [ ] Add `Runner.RunInteractive(ctx, dir, io, extraEnv, args...)` that connects stdin, stdout and stderr (for the commit editor, user hooks and signing prompts) and adds environment variables for that one call, still without a shell.
+- [ ] Return the exit code and a `CommandError` like `Run`, but without captured output.
+- [ ] Test environment pass-through, forwarded stdio, exit codes and cancellation.
 
-### Task 7.2: Finalize successful commits in post-commit
+### Task 7.2: Validate `git drop commit` arguments and repository state
 
-**Files:** Create `internal/commit/lifecycle.go`, add `git drop hook post-commit`, tests.
+**Files:** Create `internal/commit/args.go`, `validate.go`, tests.
 
-- [ ] Read the pending operation ID for this repository and verify the new HEAD's parent/tree/identity match the reservation expectations.
-- [ ] Persist `commit_created` with original commit ID and metadata before rewriting anything.
-- [ ] If allocation timestamp differs from current committer date, use native Git (`git commit --amend --no-edit` with explicit committer date) only after verifying there are no descendants, refs, signatures, or conditions that make amend unsafe.
-- [ ] Preserve author date and author identity; set committer date to allocated UTC timestamp. Verify resulting commit has expected parent/tree/message/author fields and new committer date.
-- [ ] Persist old and new object IDs and update the ledger to `committed`; clear active reservation only after verifying state.
-- [ ] Do not claim a hook can prevent a commit after post-commit. On post-commit failure, leave a recovery record and print actionable diagnostics; never reset HEAD automatically.
-- [ ] Test immediate commit, future allocation, author metadata preservation, failed amend, unexpected HEAD change, hook bypass detection where detectable, and failure before final ledger write.
+- [ ] Require global init, local registration, and a supported repository (`CheckSupported`), plus something to commit: staged changes, `-a` with tracked changes, or `--allow-empty`. Check this before reserving so the user is not prompted for a commit that cannot happen.
+- [ ] Parse the options git-drop must understand (`-m`, `-F`, `-a`, `--allow-empty`, `--date`/`--at` for git-drop itself) and pass everything else to `git commit` unchanged.
+- [ ] Refuse options that conflict with git-drop's dates or history rules, with a clear message: `--amend`, `--date` (git's own), `--reset-author`, `-C`/`-c`/`--reuse-message`/`--reedit-message`, `--fixup`, `--squash`. Test each refusal leaves refs, index and worktree unchanged.
+- [ ] Ignore `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` inherited from the user's environment only when git-drop sets explicit dates; otherwise leave the environment alone.
+- [ ] Signing (`-S`) and signoff (`-s`) are allowed because the dates are fixed when the commit is created; document that signing needs the user's key available.
 
-### Task 7.3: Implement recovery inspection and repair
+### Task 7.3: Reserve, commit, finalize
 
-**Files:** Create `internal/commit/recovery.go` or `internal/recovery/`; add `git drop doctor` recovery reporting and `git drop recover` only if needed as a new documented command.
+**Files:** Create `internal/commit/commit.go`, `internal/cli/commit.go`, `internal/cli/force.go`, tests.
 
-- [ ] Define a deterministic reconciliation table for each persisted transition based on branch HEAD, recorded object IDs, parent/tree, and ledger status.
-- [ ] Default recovery is inspect/report only. Any repair that changes refs/metadata requires an explicit subcommand and confirmation.
-- [ ] Provide safe actions: finalize ledger if commit is already correct; cancel reservation only if HEAD is proven unchanged; otherwise provide manual recovery steps with original commit IDs and data.
-- [ ] Never run `reset`, delete objects, or amend an unknown HEAD as automatic recovery.
-- [ ] Test crashes before commit, after commit, after amend, and after final ledger write; run recovery twice to prove idempotency.
+- [ ] Under the state lock, load config and ledger, run `schedule.Allocate`, and write a `reserved` entry plus recovery record (branch, expected HEAD, process ID). Release the lock before invoking Git.
+- [ ] If the allocation overflowed, ask the user for the date and time through an injected chooser, with the default shown; accept `--date`/`--at` to skip the prompt; with no terminal use the default. The answer is re-validated by `Allocate` (a full explicit day is refused, never moved).
+- [ ] Run `git commit` through `RunInteractive`, adding `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` in Git's raw `<unix> +0000` form only when `SetDates` is true.
+- [ ] On success, re-lock, verify the new HEAD's parent is the expected HEAD and both dates equal the scheduled time, record commit, parent and tree IDs, mark `committed`, remove the record.
+- [ ] On a nonzero exit (user hook rejected, editor aborted), verify HEAD is unchanged and cancel the reservation; if HEAD changed anyway, mark `recovery_required` and report.
+- [ ] `git drop force -m MESSAGE` uses the same path with `Force` set; it is marked as an override and is still held back by the push guard until its time.
+- [ ] Test: commit under the cap keeps the real time; overflow default lands on the next free one-hour slot; explicit date and time; both dates equal and offset `+0000`; commit ID unchanged after the command; failing hook and aborted editor cancel the reservation; `force`; two repositories committing at once through separate processes respect their limits.
 
-### Task 7.4: Implement manual `schedule` and `force`
+### Task 7.4: Recovery and refreshing from plain git
 
-**Files:** Add `internal/cli/schedule.go`, `force.go`, commit tests.
+**Files:** Create `internal/commit/recovery.go`, `internal/commit/reconcile.go`; add recovery reporting to `git drop doctor`; add a recover command only if needed.
 
-- [ ] Define `git drop schedule --date YYYY-MM-DD [--at HH:MM] [<commit>]` syntax; `--at` picks the UTC time of day and any future date is allowed. If commit is omitted, only operate on current HEAD. Require target commit be an unpushed single-parent commit created/registered by git-drop, with no descendants or alternate local refs pointing to it; otherwise refuse.
-- [ ] Require requested date capacity; preserve author metadata, tree, parent, message, and update committer date; record original/new IDs. Warn that rewrite changes IDs.
-- [ ] Define `git drop force -m MESSAGE` as a commit for staged content that bypasses cap, still creates a recovery record and remains push-guarded until timestamp eligibility passes.
-- [ ] Never use `force` to bypass push safety.
-- [ ] Test invalid date, at-cap date, unsupported commit target, descendant/ref detection, force ledger accounting, and metadata preservation.
+- [ ] Deterministic table per persisted transition, using HEAD, the recorded IDs and the process ID:
+  - `reserved`, owner process gone, HEAD unchanged: cancel the reservation (nothing was committed).
+  - `reserved` or `commit_created`, HEAD advanced by exactly one commit whose parent is the expected HEAD and whose dates equal the scheduled time: finalize the entry.
+  - anything else: mark `recovery_required` and print manual steps with the recorded commit IDs.
+- [ ] A reservation whose owner process is still alive is left alone (the user may be in the editor).
+- [ ] Refresh: when git-drop runs, unpushed commits on the current branch made after registration that are not in the ledger (made with plain `git commit`) are adopted as committed entries and count toward their commit date's cap. Commits from before registration are not counted. Adoption never changes a commit.
+- [ ] Never run `reset`, delete objects, or amend as automatic recovery. Reporting is read-only; repairs need an explicit command.
+- [ ] Test crash before commit, after commit, with an editor still open, plain-git adoption, and running recovery twice to prove idempotency.
 
-**Acceptance for milestone:** Supported commits are scheduled, audited, and recoverable; unsupported flows fail with no silent history changes.
+**Acceptance for milestone:** Commits are scheduled with their final dates, audited, and recoverable; no history is rewritten and unsupported flows fail with no changes.
 
 ---
 
@@ -472,10 +469,10 @@ This is the highest-risk milestone. Implement the state machine in small increme
 **Files:** Add `internal/integration/` or root integration tests; add reusable repo helpers if duplicated.
 
 - [ ] Initialize temp XDG config/state roots and two Git repos sharing one cap.
-- [ ] Exercise normal commit at available capacity, scheduled commit after cap, status/queue output, explicit schedule, and force override.
-- [ ] Simulate interrupted hook transactions and prove doctor/recovery reports expected state.
+- [ ] Exercise a normal commit at available capacity, a scheduled commit after the cap, status/queue output, an explicit date and time, and the force override.
+- [ ] Simulate interrupted `git drop commit` transactions and prove doctor/recovery reports the expected state.
 - [ ] Push to a temporary bare remote and prove future-dated commits are blocked by both `git drop push` and direct `git push` hook.
-- [ ] Test hooks bypass is documented and no false guarantee is printed.
+- [ ] Test that hook bypass and plain `git commit` limits are documented and no false guarantee is printed.
 - [ ] Run tests with `-race` where supported; use deterministic fake clock for unit tests and local filesystem Git repos for integration.
 
 ### Task 9.3: Complete user documentation
@@ -486,7 +483,7 @@ This is the highest-risk milestone. Implement the state machine in small increme
 - [ ] Document prerequisites, install/build, PATH setup, global/local init, and how Git discovers `git-drop` as `git drop`.
 - [ ] Provide complete examples for config, status, queue, plan, ordinary commit, scheduled commit, force, safe push, doctor, and uninstall.
 - [ ] Document each state file and backup/restore implications; distinguish config from irreplaceable recovery/ledger state.
-- [ ] Document behavior for hook bypass, custom hooks, signing, amend, rebase, merge, cherry-pick, worktrees, shallow clone, detached HEAD, tags, force pushes, and unmanaged commits.
+- [ ] Document behavior for hook bypass, plain `git commit`, custom hooks, signing, amend, rebase, merge, cherry-pick, worktrees, shallow clone, detached HEAD, tags, force pushes, and unmanaged commits.
 - [ ] Explain UTC date semantics, cap behavior, reservation behavior on failed commits, and how `force` affects the cap and push checks.
 - [ ] Include manual recovery procedures with copy/paste-safe commands only after each command's assumptions are stated.
 - [ ] Add troubleshooting for missing executable/PATH, hook mismatch, config parse error, locked state, and recovery-required operation.
@@ -509,14 +506,14 @@ This is the highest-risk milestone. Implement the state machine in small increme
 | Command | Reads | Writes | Network | Refusal cases |
 |---|---|---|---|---|
 | `git drop init --global` | Global config/state | Creates defaults | None | Invalid existing schema; cannot write private state |
-| `git drop init --local` | Git repo, global state | Repository registration; Task 6 installs managed hooks | None | Unsupported repo or conflicting hooks |
+| `git drop init --local` | Git repo, global state | Repository registration; Task 6 installs the managed `pre-push` hook | None | Unsupported repo or conflicting hooks |
 | `git drop config list` | Config | None | None | Invalid/unsupported config |
 | `git drop config set daily_limit N` | Config | Atomic config replacement | None | Non-positive/non-integer N |
 | `git drop status` | Config, ledger, repo | None | None | Missing/invalid state |
 | `git drop queue` | Ledger | None | None | Invalid ledger |
 | `git drop plan [--count N]` | Config, ledger | None | None | Invalid request; no allocation horizon |
-| `git drop schedule --date YYYY-MM-DD [<commit>]` | Config, ledger, Git history | Ledger/recovery + commit rewrite when supported | None | Cap full, pushed/descended/unmanaged commit, ambiguous refs |
-| `git drop force -m MESSAGE` | Config, repo/index | Reservation/ledger + commit | None | Unsupported commit workflow; missing message/staged content |
+| `git drop commit [--date D [--at T]] [git commit options]` | Config, ledger, repo/index | Ledger/recovery + a real `git commit` with its final dates | None | Unsupported repo or option, nothing to commit, explicit day full, past time |
+| `git drop force -m MESSAGE` | Config, repo/index | Ledger/recovery + a real `git commit`, marked as an override | None | Unsupported repo or option, nothing to commit |
 | `git drop push [remote] [branch]` | Config, ledger, local/remote refs | Remote ref through Git | Git transport | Any unsafe/ambiguous outgoing commit or refspec |
 | `git drop doctor` | Config, ledger, repo, hooks | None | None | Returns warnings/errors by diagnostic severity |
 | `git drop uninstall` | Repo registration, hook files | Removes only owned hooks and local registration | None | Edited/unrecognized hook unless explicit force option |
@@ -541,7 +538,7 @@ Exact positional syntax may be adjusted while preserving these contracts; update
 2. Complete Milestones 1–3 and review package boundaries before persisting state.
 3. Complete and review Milestone 4 independently; allocation logic should remain pure.
 4. Complete setup/read-only commands and hook ownership (Milestones 5–6) before implementing commit mutation.
-5. At the start of Milestone 7, review the transaction state machine and failure recovery design. Do not proceed if an interrupted operation can lose or silently rewrite user history.
+5. At the start of Milestone 7, review the transaction state machine and failure recovery design. Do not proceed if an interrupted operation can lose a commit or silently change user history.
 6. Review push ref selection with local bare-remote integration tests before adding `pre-push` enforcement.
 7. Finish diagnostics, user docs, and release criteria only after the implemented behavior matches the command contract.
 

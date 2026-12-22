@@ -61,8 +61,6 @@ func TestSaveAndReloadAllDocuments(t *testing.T) {
 		e := testEntry("e1")
 		e.Status = StatusCommitted
 		e.CommitID = "abc123"
-		authored := t0.Add(-time.Hour)
-		e.AuthorDate = &authored
 		l.Entries = append(l.Entries, e)
 		if err := s.SaveLedger(l); err != nil {
 			t.Fatal(err)
@@ -84,7 +82,7 @@ func TestSaveAndReloadAllDocuments(t *testing.T) {
 	withStore(t, dir, func(s *Store) {
 		l, err := s.LoadLedger()
 		if err != nil || len(l.Entries) != 1 || l.Entries[0].CommitID != "abc123" ||
-			l.Entries[0].AuthorDate == nil || !l.Entries[0].AuthorDate.Equal(t0.Add(-time.Hour)) {
+			!l.Entries[0].ScheduledAt.Equal(t0) {
 			t.Errorf("ledger = %+v, %v", l, err)
 		}
 		if r, err := s.LoadRegistry(); err != nil || len(r.Repositories) != 1 {
@@ -99,21 +97,6 @@ func TestSaveAndReloadAllDocuments(t *testing.T) {
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Errorf("%s: want private file, got %v, %v", name, info, err)
 		}
-	}
-}
-
-func TestUnsetTimesAreOmittedFromJSON(t *testing.T) {
-	dir := t.TempDir()
-	withStore(t, dir, func(s *Store) {
-		l := NewLedger()
-		l.Entries = []Entry{testEntry("e1")}
-		if err := s.SaveLedger(l); err != nil {
-			t.Fatal(err)
-		}
-	})
-	data, _ := os.ReadFile(filepath.Join(dir, ledgerName))
-	if strings.Contains(string(data), "0001-01-01") {
-		t.Errorf("zero time serialized:\n%s", data)
 	}
 }
 

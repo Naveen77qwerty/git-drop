@@ -35,7 +35,8 @@ It is meant for developers who commit many times a day and want to manage the da
 - **Daily cap:** the default is **20 commits per UTC day**, chosen because the target user commits many times a day.
 - **Configurable at every level:** a global default applies to every repository, and any repository can override it. Precedence: built-in default < global config < repository config < command flag.
 - **Any time, any future day:** a commit can be assigned to any UTC date and time in the future, either automatically (the next day with free capacity) or explicitly by the user.
-- **Counting:** a commit counts against exactly one UTC calendar date, using its committer date. Author name, email and author date are preserved.
+- **Dates:** `git drop commit` runs the real `git commit` with both the author and the committer date set to the allocated UTC time, so the commit is created with its final dates. Nothing is rewritten afterwards and commit IDs never change. To a remote it is simply a commit made at that time. Author name and email are untouched.
+- **Counting:** a commit counts against exactly one UTC calendar date, its commit date.
 - **Overflow:** while today is under its limit, commits keep their real time. When today is full, git-drop asks you for the date and time; the default is the next day, one hour apart starting at 00:00 UTC, and the day after that if the next day is also full. Without a terminal the default is used. If a limit above 24 cannot fit at one hour apart, the spacing shrinks so the limit is never exceeded.
 - **Explicit dates:** a date you choose is used as given or refused if that day is full; it is never silently moved. Dates and times in the past are refused.
 - **Force:** `force` bypasses the cap for one commit, is marked as an override in the ledger, and still goes through recovery and push checks.
@@ -44,7 +45,8 @@ It is meant for developers who commit many times a day and want to manage the da
 
 - Ordinary, single-parent commits on a named branch, in a non-bare, non-shallow repository.
 - No merge, cherry-pick, rebase or amend in progress. Anything else is refused before refs or state change, with an explanation and a safe next step.
-- Commits are scheduled through managed `pre-commit` (validate and reserve), `post-commit` (apply the scheduled committer date and finalize), and `pre-push` hooks, installed only by `git drop init --local`.
+- Commits are scheduled by `git drop commit`, which reserves a slot, runs `git commit` with the final dates, and records the result. No commit hooks are used. The managed `pre-push` hook, installed only by `git drop init --local`, guards plain `git push`.
+- Commits made with plain `git commit` are not scheduled and cannot be; git-drop notices and records them the next time it runs.
 - Existing commits not created through git-drop are not counted against the daily cap.
 - Hooks can be bypassed (for example `git commit --no-verify`) or removed. git-drop detects this with `git drop doctor` but cannot prevent it.
 
@@ -66,9 +68,9 @@ It is meant for developers who commit many times a day and want to manage the da
 | `git drop config set [--global\|--repo] KEY VALUE` | Update a setting, such as `daily_limit` |
 | `git drop queue` | Inspect scheduled commits |
 | `git drop plan` | Preview future allocation without changing commits |
-| `git drop schedule --date YYYY-MM-DD [--at HH:MM]` | Manually place a supported commit on a chosen UTC date and time |
+| `git drop commit [--date YYYY-MM-DD [--at HH:MM]] [git commit options]` | Create a commit scheduled by the daily limit, or on a date and time you choose |
 | `git drop force -m MESSAGE` | Create a commit that bypasses the daily cap |
-| `git drop push` | Push the safe contiguous portion of the current branch |
+| `git drop push [--all-due]` | Push the safe contiguous portion of the current branch; `--all-due` does this for every registered repository (planned) |
 | `git drop doctor` | Diagnose config, state, repository, and hook integration |
 | `git drop uninstall` | Remove git-drop integration without deleting user data by default |
 
@@ -91,7 +93,8 @@ A VS Code extension and UI that shows the local Git structure (tree and list) si
 
 - Git commits are immutable objects. Rewriting dates creates new commit objects and new commit IDs.
 - Rewriting commits can invalidate signatures and affect descendant commits, branches, tags, merge topology, and collaborators' clones.
-- `post-commit` runs after a commit is created; it cannot reject that commit. The hook lifecycle must reserve and validate before committing and amend after committing, with recovery if amendment fails.
+- Plain `git commit` cannot be intercepted to change its date, so only commits made through `git drop commit` are scheduled.
+- If the computer is off at a commit's scheduled time nothing is lost: the commit already carries its date, and a later run (planned: a systemd user timer) pushes whatever is due.
 - A future-dated commit is still a normal local commit. Git has no built-in concept of a scheduled commit.
 - A push guard must inspect every outgoing commit reachable from the pushed ref but not already present at the remote; checking only `HEAD` is insufficient.
 - Hooks can be bypassed or removed (for example with `--no-verify`), so local enforcement cannot stop a deliberate bypass.

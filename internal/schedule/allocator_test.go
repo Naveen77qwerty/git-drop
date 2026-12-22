@@ -47,7 +47,7 @@ func mustAllocate(t *testing.T, r CommitRequest, items []LedgerItem, p Policy) A
 
 func TestWithCapacityTodayKeepsTheCurrentTime(t *testing.T) {
 	a := mustAllocate(t, req(), fill(19, now), policy)
-	if !a.ScheduledAt.Equal(now) || a.Reason != ReasonNow || a.Rewrite || a.Bypassed {
+	if !a.ScheduledAt.Equal(now) || a.Reason != ReasonNow || a.SetDates || a.Bypassed {
 		t.Errorf("allocation = %+v", a)
 	}
 	if a.Usage.Count != 20 || a.Usage.Remaining != 0 {
@@ -58,7 +58,7 @@ func TestWithCapacityTodayKeepsTheCurrentTime(t *testing.T) {
 func TestSubSecondNowIsTruncatedToTheSecond(t *testing.T) {
 	r := req()
 	r.Now = time.Date(2026, 12, 24, 15, 30, 45, 987_654_321, time.UTC)
-	if a := mustAllocate(t, r, nil, policy); !a.ScheduledAt.Equal(now) || a.Rewrite {
+	if a := mustAllocate(t, r, nil, policy); !a.ScheduledAt.Equal(now) || a.SetDates {
 		t.Errorf("allocation = %+v", a)
 	}
 }
@@ -68,7 +68,7 @@ func TestFullTodayOverflowsToTomorrowAtMidnight(t *testing.T) {
 	if want := utc(2026, 12, 25, 0, 0, 0); !a.ScheduledAt.Equal(want) {
 		t.Errorf("ScheduledAt = %v, want %v", a.ScheduledAt, want)
 	}
-	if a.Reason != ReasonOverflow || !a.Rewrite || a.Bypassed || a.Usage.Count != 1 {
+	if a.Reason != ReasonOverflow || !a.SetDates || a.Bypassed || a.Usage.Count != 1 {
 		t.Errorf("allocation = %+v", a)
 	}
 }
@@ -186,7 +186,7 @@ func TestForcedEntriesDoNotConsumeCapacityButOccupyTheirSlot(t *testing.T) {
 
 func TestForceOnFullDayKeepsNowAndReportsBypass(t *testing.T) {
 	a := mustAllocate(t, req(forced), fill(20, now), policy)
-	if !a.ScheduledAt.Equal(now) || !a.Bypassed || a.Rewrite || a.Usage.Count != 20 {
+	if !a.ScheduledAt.Equal(now) || !a.Bypassed || a.SetDates || a.Usage.Count != 20 {
 		t.Errorf("allocation = %+v", a)
 	}
 	if a := mustAllocate(t, req(forced), fill(3, now), policy); a.Bypassed {
@@ -206,7 +206,7 @@ func TestRepositoriesHaveIndependentLimits(t *testing.T) {
 func TestRequestedFutureDateUsesFirstFreeSlot(t *testing.T) {
 	date := utc(2026, 12, 30, 17, 45, 0) // time of day is ignored
 	a := mustAllocate(t, req(onDate(date)), nil, policy)
-	if want := utc(2026, 12, 30, 0, 0, 0); !a.ScheduledAt.Equal(want) || a.Reason != ReasonRequested || !a.Rewrite {
+	if want := utc(2026, 12, 30, 0, 0, 0); !a.ScheduledAt.Equal(want) || a.Reason != ReasonRequested || !a.SetDates {
 		t.Errorf("allocation = %+v, want %v", a, want)
 	}
 	items := []LedgerItem{item("r", utc(2026, 12, 30, 0, 0, 0), StatusReserved), item("r", utc(2026, 12, 30, 1, 0, 0), StatusReserved)}
@@ -218,7 +218,7 @@ func TestRequestedFutureDateUsesFirstFreeSlot(t *testing.T) {
 func TestRequestedExactTime(t *testing.T) {
 	date := utc(2027, 2, 14, 0, 0, 0)
 	a := mustAllocate(t, req(onDate(date), atTime(13*time.Hour+37*time.Minute)), nil, policy)
-	if want := utc(2027, 2, 14, 13, 37, 0); !a.ScheduledAt.Equal(want) || a.Reason != ReasonRequested || !a.Rewrite {
+	if want := utc(2027, 2, 14, 13, 37, 0); !a.ScheduledAt.Equal(want) || a.Reason != ReasonRequested || !a.SetDates {
 		t.Errorf("allocation = %+v, want %v", a, want)
 	}
 	// 23:59:59 is the last valid moment of the day.
@@ -249,7 +249,7 @@ func TestRequestedFullDayIsRefusedNotMoved(t *testing.T) {
 func TestRequestedTodayWithoutTimeIsNowOrRefused(t *testing.T) {
 	today := utc(2026, 12, 24, 0, 0, 0)
 	a := mustAllocate(t, req(onDate(today)), fill(5, now), policy)
-	if !a.ScheduledAt.Equal(now) || a.Rewrite || a.Reason != ReasonNow {
+	if !a.ScheduledAt.Equal(now) || a.SetDates || a.Reason != ReasonNow {
 		t.Errorf("allocation = %+v", a)
 	}
 	var full *DayFullError
@@ -272,11 +272,11 @@ func TestPastDatesAndTimesAreRefused(t *testing.T) {
 		}
 	}
 	// Exactly now is allowed.
-	if a := mustAllocate(t, req(onDate(utc(2026, 12, 24, 0, 0, 0)), atTime(15*time.Hour+30*time.Minute+45*time.Second)), nil, policy); !a.ScheduledAt.Equal(now) || a.Rewrite {
+	if a := mustAllocate(t, req(onDate(utc(2026, 12, 24, 0, 0, 0)), atTime(15*time.Hour+30*time.Minute+45*time.Second)), nil, policy); !a.ScheduledAt.Equal(now) || a.SetDates {
 		t.Errorf("exactly now: %+v", a)
 	}
 	// Later today is allowed.
-	if a := mustAllocate(t, req(onDate(utc(2026, 12, 24, 0, 0, 0)), atTime(23*time.Hour)), nil, policy); !a.ScheduledAt.Equal(utc(2026, 12, 24, 23, 0, 0)) || !a.Rewrite {
+	if a := mustAllocate(t, req(onDate(utc(2026, 12, 24, 0, 0, 0)), atTime(23*time.Hour)), nil, policy); !a.ScheduledAt.Equal(utc(2026, 12, 24, 23, 0, 0)) || !a.SetDates {
 		t.Errorf("later today: %+v", a)
 	}
 }

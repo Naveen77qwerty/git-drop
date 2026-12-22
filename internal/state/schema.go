@@ -32,16 +32,12 @@ func (s EntryStatus) valid() bool {
 	return false
 }
 
-// Identity is a Git name and email.
-type Identity struct {
-	Name  string `json:"name"`
-	Email string `json:"email"`
-}
-
-// Entry records one scheduled commit. Fields that Git only knows after the
-// commit exists (CommitID, ParentID, TreeID, author data) are optional while
-// the entry is still reserved. A reserved or committed entry consumes
-// capacity on its scheduled UTC day; a canceled one does not.
+// Entry records one scheduled commit. git-drop creates the commit with its
+// final author and committer dates (both equal to ScheduledAt), so dates are
+// never rewritten afterwards and commit IDs never change. CommitID, ParentID
+// and TreeID are only known once the commit exists and are empty while the
+// entry is still reserved. A reserved or committed entry consumes capacity on
+// its scheduled UTC day; a canceled one does not.
 type Entry struct {
 	ID       string `json:"id"`
 	RepoRoot string `json:"repo_root"`
@@ -49,11 +45,6 @@ type Entry struct {
 	CommitID string `json:"commit_id,omitempty"`
 	ParentID string `json:"parent_id,omitempty"`
 	TreeID   string `json:"tree_id,omitempty"`
-
-	Author                Identity   `json:"author"`
-	AuthorDate            *time.Time `json:"author_date,omitempty"`
-	Committer             Identity   `json:"committer"`
-	OriginalCommitterDate *time.Time `json:"original_committer_date,omitempty"`
 
 	ScheduledAt      time.Time   `json:"scheduled_at"`
 	Status           EntryStatus `json:"status"`
@@ -139,22 +130,18 @@ func (r Registry) validate() error {
 }
 
 // Transition is how far a commit operation got before it stopped. The
-// successful sequence is validated, reserved, commit_created, date_adjusted,
-// finalized.
+// successful sequence is reserved, commit_created, finalized.
 type Transition string
 
 const (
-	TransitionValidated     Transition = "validated"
 	TransitionReserved      Transition = "reserved"
 	TransitionCommitCreated Transition = "commit_created"
-	TransitionDateAdjusted  Transition = "date_adjusted"
 	TransitionFinalized     Transition = "finalized"
 )
 
 func (t Transition) valid() bool {
 	switch t {
-	case TransitionValidated, TransitionReserved, TransitionCommitCreated,
-		TransitionDateAdjusted, TransitionFinalized:
+	case TransitionReserved, TransitionCommitCreated, TransitionFinalized:
 		return true
 	}
 	return false
@@ -176,9 +163,7 @@ type RecoveryRecord struct {
 	ExpectedParent string `json:"expected_parent,omitempty"`
 	ExpectedTree   string `json:"expected_tree,omitempty"`
 
-	CommitID              string     `json:"commit_id,omitempty"`
-	AdjustedCommitID      string     `json:"adjusted_commit_id,omitempty"`
-	OriginalCommitterDate *time.Time `json:"original_committer_date,omitempty"`
+	CommitID string `json:"commit_id,omitempty"`
 }
 
 // Recovery is the document of unfinished operations.
