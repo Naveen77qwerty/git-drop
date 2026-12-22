@@ -17,7 +17,9 @@ These choices make the existing README implementable. Revisit them explicitly if
 - Naming (decided): executable `git-drop`, invoked as `git drop`; project and Go module `gitdrop`. The earlier `git-drip` spelling is retired.
 - Caps are configurable at every level (decided): a global default `daily_limit` applies to each registered repository, and a repository may override it. Every repository starts at 20 and changes only by its own override. There is no cross-repository total. A single global state lock still serializes reservations across repositories.
 - Treat **committer date** as the scheduling date and push eligibility timestamp. Preserve author name, email, and author date. GitHub contribution display may use different eligibility rules and is not guaranteed.
-- Count a scheduled or completed ordinary commit against exactly one UTC calendar date. A day is `00:00:00` through `23:59:59.999999999` UTC. The allocation slot is a UTC timestamp within that date; do not promise evenly spaced commits unless explicitly configured later.
+- Count a scheduled or completed ordinary commit against exactly one UTC calendar date. A day is `00:00:00` through `23:59:59.999999999` UTC.
+- **Allocation rule (decided):** while today (UTC) is under its limit a commit keeps its real time and needs no rewriting. When today is full the commit goes to the next UTC day with capacity (tomorrow, else the day after, and so on, up to 3650 days) at the first free spread-out slot: 00:00 UTC, then one hour apart. If the limit would not fit at one-hour spacing (limit above 24) the spacing shrinks to `24h/limit` so the cap is never exceeded.
+- **User chooses date and time (decided):** when a commit overflows, the commit flow prompts for the date and time and offers the rule above as the default. A date alone takes the first free slot on that day; a date and time is used exactly. An explicit date at its limit is refused with a message naming the date and limit, never silently moved. Dates and times in the past are refused. With no terminal (for example a commit made from an IDE) the default is used without prompting. The prompt itself belongs to the commit flow (Task 7); the scheduler only supplies the default and validates the answer.
 - A reservation consumes capacity while pending, committed, or awaiting recovery. Canceling a reservation frees capacity only after confirming no associated commit was created.
 - The default daily cap is **20 commits per UTC day** per repository (decided). It is configurable, must be a positive integer, and can be changed globally or per repository. Existing commits that were not created through git-drop are not retroactively counted in the MVP.
 - The MVP supports only ordinary, single-parent commits on a named branch in a non-bare, non-shallow repository with no merge/cherry-pick/rebase/amend in progress. Unsupported operations fail before changing refs or state, except for the documented reservation record that can be safely canceled.
@@ -26,6 +28,22 @@ These choices make the existing README implementable. Revisit them explicitly if
 - Network access is not used by the application except when the user invokes a push and native Git contacts the configured remote.
 - Automated tests use temporary local bare remotes. Real-remote and commit-timing checks (for example how GitHub shows scheduled dates) run only against the user's dedicated GitHub test account, never their main account. Credentials are requested from the user when first needed and are never written to the repo, plan or logs.
 - The README's `schedule --date` and `force -m` names are retained, but their exact interaction with the cap is defined below: `schedule` explicitly picks a UTC date and must reserve capacity there; `force` bypasses the cap but is marked as an override in the ledger and still goes through recovery and push checks.
+
+## Open design questions (need the user's decision)
+
+### Running when the computer is off
+
+Nothing on the machine can run at a scheduled time if the machine is off. The proposal below avoids needing it to.
+
+- **Likely not needed: pushing at the exact time.** GitHub's contribution graph places a commit by its own timestamp, not by when it was pushed (to be verified with the test account, see below). A commit scheduled for yesterday and pushed this morning should still appear on yesterday. What matters is that future-dated commits are not pushed *before* their time. So the tool only has to run at some point *after* the scheduled time.
+- **Proposal: catch-up on start-up.** Add a one-shot command, for example `git drop push --all-due`, that pushes every due commit in every registered repository. Install a systemd *user* timer (`OnCalendar=hourly`, `Persistent=true`) that runs it. `Persistent=true` makes systemd run a missed activation once when the machine next boots or the user logs in, so nothing is lost while the machine is off. This is a timer that launches a short-lived command, not a resident daemon, so it fits the no-daemon constraint. `git drop init --global` would offer to install it, and `doctor` would check it.
+- **Only if on-time pushes while the machine is off are truly required** (for example the machine is off for days and the pushed time matters): run the same one-shot command on an always-on machine (a small VPS or a Raspberry Pi), or push future commits to a private staging branch and have a scheduled GitHub Actions workflow advance the real branch when each commit is due. Both add moving parts and a hosted component, so they are a later, optional phase, and the Actions variant is GitHub-specific.
+
+Decision needed: is a catch-up push after the machine comes back acceptable?
+
+### Which date does the GitHub graph use?
+
+Task 0.1 assumed the *committer* date is the scheduling date and the author date is preserved. GitHub's contribution graph may use the *author* date. If so, rewriting only the committer date would not move a commit on the graph. This must be checked against the test account before Task 7: make commits with differing author and committer dates, push, and see which date the graph uses. The result decides whether Task 7 rewrites the author date too, and what `Entry.AuthorDate` means in the ledger.
 
 ## Global Constraints
 
@@ -236,28 +254,28 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 ### Task 4.1: Specify allocation input and output
 
-**Files:** Create `internal/schedule/types.go`, `internal/schedule/usage.go`, tests.
+**Files:** `internal/schedule/types.go`, `internal/schedule/usage.go`, tests. **Done.**
 
-**Interfaces:** `CommitRequest{Now time.Time, RequestedDate *time.Time, Force bool, RepositoryID string}`; `LedgerItem{ScheduledAt time.Time, Status Status, Force bool}`; `Usage{Date time.Time, Count int, Limit int, Remaining int}`.
+**Interfaces (as built):** `CommitRequest{RepositoryID, Now, Date *time.Time, At *time.Duration, Force}`; `LedgerItem{RepositoryID, ScheduledAt, Status, Force}`; `Policy{Limit, Spacing}`; `Usage{Date, Count, Limit, Remaining}`; `Allocation{ScheduledAt, Reason, Bypassed, Rewrite, Usage}`. Limits are per repository, so items and requests carry a repository ID.
 
-- [ ] Normalize all time inputs to UTC; reject zero timestamps or invalid dates.
-- [ ] Count `reserved`, `committed`, and `recovery_required` non-forced entries for the day; exclude canceled entries and force overrides from cap consumption according to the assumption above.
-- [ ] Define a requested date as a UTC calendar date. If at capacity, reject with a message naming the date and configured limit; do not silently move the explicit request.
-- [ ] Define natural allocation as today if capacity remains, otherwise the earliest later UTC date with capacity.
-- [ ] Deterministically choose timestamp within a date: use `max(nowUTC, date start)` if it lies on the selected date; otherwise use date start plus one second. If a collision exists, advance one second until unused, staying before next midnight.
-- [ ] Test exact midnight boundaries, nanoseconds near midnight, explicit past/today/future date, at-capacity requested date, overflow, canceled reservation, forced entry, and stable repeated allocation.
+- [x] Normalize all time inputs to UTC; reject zero timestamps and invalid dates or times of day.
+- [x] Count `reserved`, `committed` and `recovery_required` non-forced entries for the day; exclude canceled entries and forced entries from cap consumption.
+- [x] A requested date is a UTC calendar date, optionally with a time of day. At capacity it is refused with a `DayFullError` naming the date and limit; it is never silently moved.
+- [x] Natural allocation: today if capacity remains (real time kept), otherwise the earliest later UTC day with capacity, at its first free spread-out slot.
+- [x] Slots: midnight UTC plus multiples of the spacing (default one hour); a slot occupied by any entry, forced included, is skipped.
+- [x] Tests: midnight boundaries, nanoseconds near midnight, explicit past/today/future dates, full requested day, overflow over several days, canceled reservations, forced entries, repeated identical allocation.
 
 ### Task 4.2: Implement allocation and usage as pure functions
 
-**Files:** Create `internal/schedule/allocator.go`, `internal/schedule/usage_test.go`, `internal/schedule/allocator_test.go`.
+**Files:** `internal/schedule/allocator.go`, `usage_test.go`, `allocator_test.go`. **Done.**
 
-**Interfaces:** `DailyUsage(items []LedgerItem, date time.Time, limit int) Usage`; `Allocate(req CommitRequest, items []LedgerItem, limit int) (Allocation, error)`.
+**Interfaces (as built):** `DailyUsage(items, repositoryID, date, limit) Usage`; `Allocate(req, items, policy) (Allocation, error)`.
 
-- [ ] Keep these functions free of filesystem, clocks, Git, environment, and logging; pass current time explicitly.
-- [ ] Return allocation timestamp, status/reason, and whether the cap is bypassed; caller persists it.
-- [ ] Use overflow-safe date iteration and define a maximum search horizon (e.g. 3650 days); fail clearly if no slot can be found.
-- [ ] Add table-driven tests for DST transition dates to prove UTC behavior is independent of local timezone.
-- [ ] Add property-style tests or exhaustive loops for invariant: no day has more non-forced active entries than limit after successful allocation.
+- [x] Pure: no filesystem, clock, Git, environment or logging; the current time is passed in.
+- [x] Returns timestamp, reason (`now`, `overflow`, `requested`), whether the cap was bypassed, and whether the commit's dates must be rewritten; the caller persists it.
+- [x] Search horizon of 3650 days using calendar-day iteration; fails with `ErrHorizon`.
+- [x] Tests run the same scenarios under several local timezones around DST changes and require identical results.
+- [x] Invariant test: after any mix of natural, explicit and forced allocations, no day has more non-forced active entries than the limit.
 
 ### Task 4.3: Define read-only batch planning
 

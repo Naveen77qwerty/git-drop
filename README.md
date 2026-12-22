@@ -36,7 +36,8 @@ It is meant for developers who commit many times a day and want to manage the da
 - **Configurable at every level:** a global default applies to every repository, and any repository can override it. Precedence: built-in default < global config < repository config < command flag.
 - **Any time, any future day:** a commit can be assigned to any UTC date and time in the future, either automatically (the next day with free capacity) or explicitly by the user.
 - **Counting:** a commit counts against exactly one UTC calendar date, using its committer date. Author name, email and author date are preserved.
-- **Overflow:** when a day is full, the next commit is assigned to the next day with capacity.
+- **Overflow:** while today is under its limit, commits keep their real time. When today is full, git-drop asks you for the date and time; the default is the next day, one hour apart starting at 00:00 UTC, and the day after that if the next day is also full. Without a terminal the default is used. If a limit above 24 cannot fit at one hour apart, the spacing shrinks so the limit is never exceeded.
+- **Explicit dates:** a date you choose is used as given or refused if that day is full; it is never silently moved. Dates and times in the past are refused.
 - **Force:** `force` bypasses the cap for one commit, is marked as an override in the ledger, and still goes through recovery and push checks.
 
 ## Supported workflows (MVP)
