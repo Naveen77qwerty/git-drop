@@ -210,11 +210,13 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Interfaces:** `Discover(ctx, runner, cwd) (Repository, error)` returns root, git directory, common directory, bare/shallow/worktree flags, branch, HEAD ID, hooks path, and state flags.
 
-- [ ] Resolve repository root and Git directory with Git plumbing commands; support a linked worktree only if common-dir and per-worktree refs are represented correctly, otherwise refuse it in MVP.
-- [ ] Detect bare repo, shallow clone, detached HEAD, empty repository, unmerged index, merge/rebase/cherry-pick state, and dirty/untracked state.
-- [ ] Read effective `core.hooksPath` without creating or changing it.
-- [ ] Ensure path normalization is consistent for registration identity and paths with spaces.
-- [ ] Test normal repo, subdirectory, bare repo, empty repo, linked worktree, custom hooks path, shallow clone, detached HEAD, and in-progress merge/rebase.
+- [x] Resolve repository root and Git directory with Git plumbing commands; support a linked worktree only if common-dir and per-worktree refs are represented correctly, otherwise refuse it in MVP.
+- [x] Detect bare repo, shallow clone, detached HEAD, empty repository, unmerged index, merge/rebase/cherry-pick state, and dirty/untracked state.
+- [x] Read effective `core.hooksPath` without creating or changing it.
+- [x] Ensure path normalization is consistent for registration identity and paths with spaces.
+- [x] Test normal repo, subdirectory, bare repo, empty repo, linked worktree, custom hooks path, shallow clone, detached HEAD, and in-progress merge/rebase.
+
+**Decisions made:** requires Git 2.31+ (`rev-parse --path-format`; `doctor` should check the version). Linked worktrees and repositories with no commits are refused for now (`CheckSupported`); Task 7 may relax the empty-repository case once root commits are tested. `Discover` uses `--no-optional-locks` so detection never rewrites the index.
 
 ### Task 3.3: Read commit and remote metadata
 

@@ -104,6 +104,7 @@ Build in small, reviewable milestones. Before implementing a feature, inspect th
 ## Planned technology
 
 - Go 1.24 or newer (see `go.mod`)
+- Git 2.31 or newer at runtime
 - Cobra CLI
 - Native Git executable (`git` subprocesses; do not reimplement Git object/ref operations)
 - JSON configuration and ledger for the initial MVP
