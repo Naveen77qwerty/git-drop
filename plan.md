@@ -198,11 +198,11 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Interfaces:** `Runner.Run(ctx context.Context, dir string, args ...string) (Result, error)` where `Result` contains stdout/stderr bytes and exit code; `Runner` has an injectable executable path for tests.
 
-- [ ] Use `exec.CommandContext` with separate arguments and explicit working directory; never invoke a shell.
-- [ ] Set locale to a stable value for parseable Git output where needed; do not alter user Git configuration globally.
-- [ ] Preserve stderr for diagnostics and wrap failures with the exact Git subcommand, without exposing environment secrets.
-- [ ] Do not prepend global `-c` options that could change hooks, signing, identity, or transport behavior without a documented need.
-- [ ] Test arguments containing spaces/metacharacters, cancellation, not-found executable, nonzero exit, and stdout/stderr capture.
+- [x] Use `exec.CommandContext` with separate arguments and explicit working directory; never invoke a shell.
+- [x] Set locale to a stable value for parseable Git output where needed; do not alter user Git configuration globally.
+- [x] Preserve stderr for diagnostics and wrap failures with the exact Git subcommand, without exposing environment secrets.
+- [x] Do not prepend global `-c` options that could change hooks, signing, identity, or transport behavior without a documented need.
+- [x] Test arguments containing spaces/metacharacters, cancellation, not-found executable, nonzero exit, and stdout/stderr capture.
 
 ### Task 3.2: Discover repository and supported state
 

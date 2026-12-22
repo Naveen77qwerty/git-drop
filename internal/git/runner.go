@@ -1,0 +1,116 @@
+// Package git runs the native Git executable and models what git-drop needs to
+// know about repositories and commits. Git itself owns every object, ref and
+// transport operation; this package never reimplements them.
+package git
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Runner invokes the Git executable. Every Git call in git-drop goes through
+// Run, so tests can substitute the executable.
+type Runner struct {
+	// Executable is the Git binary to run; a bare name is looked up on PATH.
+	Executable string
+}
+
+// NewRunner returns a Runner that uses "git" from PATH.
+func NewRunner() *Runner { return &Runner{Executable: "git"} }
+
+// Result is the captured outcome of one Git invocation.
+type Result struct {
+	Stdout   []byte
+	Stderr   []byte
+	ExitCode int // -1 if the process did not exit normally
+}
+
+// CommandError is a Git invocation that ran and exited with a nonzero status.
+// Only the subcommand name is recorded, never the arguments or environment,
+// since either can contain credentials (for example a remote URL).
+type CommandError struct {
+	Subcommand string
+	ExitCode   int
+	Stderr     string // trimmed
+}
+
+func (e *CommandError) Error() string {
+	msg := fmt.Sprintf("git %s failed (exit %d)", e.Subcommand, e.ExitCode)
+	if e.Stderr != "" {
+		msg += ": " + truncate(e.Stderr, 1000)
+	}
+	return msg
+}
+
+// Run executes git with the given arguments in dir and waits for it.
+//
+// No shell is involved: each argument reaches Git unchanged. dir is required.
+// The result is returned even on failure. A nonzero exit is reported as a
+// *CommandError; callers for whom a nonzero code is meaningful (for example
+// "git diff --quiet") should inspect it with errors.As. If ctx ends first, the
+// process is killed and the error wraps ctx.Err().
+//
+// The environment is inherited except LC_ALL=C, which keeps messages in a
+// parseable, untranslated form. No -c options are added and no Git
+// configuration is changed.
+func (r *Runner) Run(ctx context.Context, dir string, args ...string) (Result, error) {
+	sub := subcommand(args)
+	if dir == "" {
+		return Result{ExitCode: -1}, fmt.Errorf("git %s: a working directory is required", sub)
+	}
+
+	cmd := exec.CommandContext(ctx, r.Executable, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	err := cmd.Run()
+	res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: -1}
+	if cmd.ProcessState != nil {
+		res.ExitCode = cmd.ProcessState.ExitCode()
+	}
+	if err == nil {
+		return res, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return res, fmt.Errorf("git %s: %w", sub, ctxErr)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return res, &CommandError{
+			Subcommand: sub,
+			ExitCode:   res.ExitCode,
+			Stderr:     strings.TrimSpace(stderr.String()),
+		}
+	}
+	return res, fmt.Errorf("git %s: cannot run %s: %w", sub, r.Executable, err)
+}
+
+// subcommand returns the first non-option argument as the Git subcommand name.
+// git-drop never passes global options that take a value, so this is exact.
+func subcommand(args []string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	if len(args) > 0 {
+		return args[0]
+	}
+	return "(none)"
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "…"
+}
