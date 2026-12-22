@@ -50,7 +50,7 @@ Nothing on a powered-off machine can run, but nothing needs to: every commit is 
 - Refuse ambiguous or unsupported workflows before mutating refs. Explain the specific unsupported condition and a safe next step.
 - Commit dates are set when the commit is created, so commit IDs never change. Any later change to a commit's date (a possible future `schedule` command) is an amend that changes its ID and affects descendants, signatures, tags, branches, remotes and collaborators; document this clearly if it is ever added.
 - Do not promise GitHub contribution squares. Email association, repository eligibility, branch eligibility, and GitHub processing are outside this tool's control.
-- Scheduling can target any future UTC date and time (decided), automatically or via `schedule --date` with an optional `--at`.
+- Scheduling can target any future UTC date and time (decided), automatically or via `git drop commit --date` with an optional `--at`.
 - Git-compatible passthrough (branch, checkout, revert and so on), keyword-triggered push-everything, remote-conflict resolution (choose cloud, local Git, or git-drop version) and a VS Code extension/UI are **planned but not in the MVP**; each needs its own design milestone before implementation. The README lists them under planned behavior.
 - Do not add features beyond the README MVP: no GUI, daemon, cloud sync, account, provider-specific API, automatic history rebase, or Windows/macOS support in this release.
 
