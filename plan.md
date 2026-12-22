@@ -180,11 +180,11 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Interfaces:** `WithLock(ctx context.Context, stateDir string, fn func(*Store) error) error`; `Store.LoadLedger() (Ledger, error)`, `Store.SaveLedger(Ledger) error`.
 
-- [ ] Use an OS-level advisory lock on a dedicated lock file; acquire before read-modify-write and hold through atomic save.
-- [ ] Make lock wait cancellation-aware where practical; report a clear state-lock error rather than corrupting state.
-- [ ] Define schema version 1 for ledger, repository registry, and recovery records; validate before updates.
-- [ ] Preserve unknown newer schema files unchanged and instruct the user to upgrade; do not silently reset the ledger.
-- [ ] Test lock release on error, two goroutines/processes contending, context cancellation, and independent state directories.
+- [x] Use an OS-level advisory lock on a dedicated lock file; acquire before read-modify-write and hold through atomic save.
+- [x] Make lock wait cancellation-aware where practical; report a clear state-lock error rather than corrupting state.
+- [x] Define schema version 1 for ledger, repository registry, and recovery records; validate before updates.
+- [x] Preserve unknown newer schema files unchanged and instruct the user to upgrade; do not silently reset the ledger.
+- [x] Test lock release on error, two goroutines/processes contending, context cancellation, and independent state directories.
 
 **Acceptance for milestone:** Config and ledger survive process interruption at the file replacement boundary, use private permissions, and serialize cross-process updates.
 
