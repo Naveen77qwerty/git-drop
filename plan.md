@@ -155,12 +155,12 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Interfaces:** `DefaultPaths(env Env, home string) (Paths, error)`, `Load(paths Paths) (Config, error)`, `Validate(Config) error`.
 
-- [ ] Use Linux XDG config/state conventions with a home-directory fallback; avoid hard-coding a username or project path.
-- [ ] Define `GIT_DROP_CONFIG` and `GIT_DROP_STATE` overrides; reject empty/relative overrides if they make state identity ambiguous.
-- [ ] Define `Config{SchemaVersion int, DailyLimit int, Timezone string}` and default to schema 1, daily limit 1, timezone `UTC`.
-- [ ] Validate positive daily limit, supported schema version, required UTC timezone, and unknown/missing fields according to the documented forward-compatibility policy.
-- [ ] Define config precedence (defaults < global < repository < flags) with each repository starting at the global default of 20.
-- [ ] Test XDG values, home fallback, explicit overrides, missing config defaults, malformed JSON, unsupported schema, invalid cap, and relative paths.
+- [x] Use Linux XDG config/state conventions with a home-directory fallback; avoid hard-coding a username or project path.
+- [x] Define `GIT_DROP_CONFIG` and `GIT_DROP_STATE` overrides; reject empty/relative overrides if they make state identity ambiguous.
+- [x] Define `Config{SchemaVersion int, DailyLimit int, Timezone string}` and default to schema 1, daily limit 20, timezone `UTC`. Per-repository overrides live in the same file under `repositories`, keyed by canonical repo root.
+- [x] Validate positive daily limit, supported schema version, required UTC timezone, and unknown/missing fields according to the documented forward-compatibility policy.
+- [x] Define config precedence (defaults < global < repository < flags) with each repository starting at the global default of 20.
+- [x] Test XDG values, home fallback, explicit overrides, missing config defaults, malformed JSON, unsupported schema, invalid cap, and relative paths.
 
 ### Task 2.2: Implement atomic JSON persistence
 
