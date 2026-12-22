@@ -168,11 +168,11 @@ Fields: operation ID, entry ID, start time, expected HEAD and branch, expected p
 
 **Interfaces:** `ReadJSON(path string, dst any) error`; `WriteJSONAtomic(path string, value any, mode fs.FileMode) error`.
 
-- [ ] Marshal deterministically with indentation and trailing newline for inspectability.
-- [ ] Write a temporary file in the target directory, set restrictive permissions, sync the file, rename atomically, then sync the directory where supported.
-- [ ] Leave the prior file intact if encoding, write, sync, or rename fails.
-- [ ] Return errors with the path and operation, but never print config contents or secrets.
-- [ ] Test round-trip, permission mode, failed encode/write preservation, malformed JSON, and cleanup of temporary files.
+- [x] Marshal deterministically with indentation and trailing newline for inspectability.
+- [x] Write a temporary file in the target directory, set restrictive permissions, sync the file, rename atomically, then sync the directory where supported.
+- [x] Leave the prior file intact if encoding, write, sync, or rename fails.
+- [x] Return errors with the path and operation, but never print config contents or secrets.
+- [x] Test round-trip, permission mode, failed encode/write preservation, malformed JSON, and cleanup of temporary files.
 
 ### Task 2.3: Implement state lock and schema containers
 
