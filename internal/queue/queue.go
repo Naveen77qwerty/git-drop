@@ -332,50 +332,122 @@ func annotate(q *state.Queue, lanes []Lane, now time.Time) {
 		}
 	}
 	for li := range lanes {
-		ready := map[string]bool{}
+		l := &lanes[li]
+		// eligible: due, with every parent in the lane eligible. Lanes are in
+		// topological order, so parents come first.
+		eligible := map[string]bool{}
 		inLane := map[string]bool{}
-		for _, c := range lanes[li].Commits {
+		for _, c := range l.Commits {
 			inLane[c.ID] = true
 		}
-		for ci := range lanes[li].Commits {
-			c := &lanes[li].Commits[ci]
+		for ci := range l.Commits {
+			c := &l.Commits[ci]
 			if e := byID[c.ID]; e != nil {
 				c.Seq, c.Kind, c.Reason, c.Forced, c.PR = e.Seq, e.Kind, e.Reason, e.Forced, e.PR
 			}
 			c.Due = !c.Latest().After(now)
-			c.Ready = c.Due
+			ok := c.Due
 			for _, p := range c.Parents {
-				if inLane[p] && !ready[p] {
-					c.Ready = false
+				if inLane[p] && !eligible[p] {
+					ok = false
 				}
 			}
-			ready[c.ID] = c.Ready
+			eligible[c.ID] = ok
+		}
+		// Ready: what pushing sends now. The branch only ever moves along
+		// its own (first-parent) history, so that is the newest eligible
+		// commit on the tip's first-parent chain, with its history.
+		chain := l.firstParentChain()
+		sendable := map[string]bool{}
+		for _, id := range chain {
+			if eligible[id] {
+				sendable = l.ancestry(id)
+				break
+			}
+		}
+		for ci := range l.Commits {
+			l.Commits[ci].Ready = sendable[l.Commits[ci].ID]
 		}
 	}
 }
 
-// PushTarget returns the newest commit of the lane that may leave now, with
-// the number of lane commits pushing it would send. It walks the tip's
-// first-parent chain back to the first ready commit; readiness already
-// guarantees that commit's whole history in the lane is ready.
-func (l Lane) PushTarget() (id string, count int) {
-	if len(l.Commits) == 0 {
-		return "", 0
-	}
-	byID := map[string]LaneCommit{}
-	for _, c := range l.Commits {
-		byID[c.ID] = c
-	}
+// firstParentChain returns the lane commits on the tip's first-parent chain,
+// newest first.
+func (l Lane) firstParentChain() []string {
+	byID := l.byID()
+	var chain []string
 	for cur, ok := byID[l.Branch.Tip]; ok; {
-		if cur.Ready {
-			return cur.ID, countAncestors(byID, cur.ID)
-		}
+		chain = append(chain, cur.ID)
 		if len(cur.Parents) == 0 {
 			break
 		}
 		cur, ok = byID[cur.Parents[0]]
 	}
+	return chain
+}
+
+func (l Lane) byID() map[string]LaneCommit {
+	m := make(map[string]LaneCommit, len(l.Commits))
+	for _, c := range l.Commits {
+		m[c.ID] = c
+	}
+	return m
+}
+
+// ancestry returns id and its ancestors within the lane.
+func (l Lane) ancestry(id string) map[string]bool {
+	byID := l.byID()
+	seen := map[string]bool{}
+	stack := []string{id}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		c, ok := byID[cur]
+		if !ok || seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		stack = append(stack, c.Parents...)
+	}
+	return seen
+}
+
+// PushTarget returns the newest commit of the lane that may leave now, with
+// the number of lane commits pushing it would send: the newest ready commit on
+// the tip's first-parent chain.
+func (l Lane) PushTarget() (id string, count int) {
+	byID := l.byID()
+	for _, id := range l.firstParentChain() {
+		if byID[id].Ready {
+			return id, countAncestors(byID, id)
+		}
+	}
 	return "", 0
+}
+
+// NextAt returns when pushing can next send more of the lane: the moment the
+// next commit up the tip's first-parent chain, and everything it needs that
+// has not been sent, is due. It is zero when nothing waits.
+func (l Lane) NextAt() time.Time {
+	chain := l.firstParentChain()
+	byID := l.byID()
+	next := ""
+	for i, id := range chain {
+		if byID[id].Ready {
+			break
+		}
+		next = chain[i]
+	}
+	if next == "" {
+		return time.Time{}
+	}
+	var at time.Time
+	for id := range l.ancestry(next) {
+		if c := byID[id]; !c.Ready && c.Latest().After(at) {
+			at = c.Latest()
+		}
+	}
+	return at.UTC()
 }
 
 func countAncestors(byID map[string]LaneCommit, id string) int {

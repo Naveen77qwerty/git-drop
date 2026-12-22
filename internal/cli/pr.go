@@ -1,0 +1,818 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/Naveen77qwerty/git-drop/internal/queue"
+	"github.com/Naveen77qwerty/git-drop/internal/schedule"
+	"github.com/Naveen77qwerty/git-drop/internal/state"
+	"github.com/spf13/cobra"
+)
+
+func newPRCommand(opts Options) *cobra.Command {
+	pr := &cobra.Command{
+		Use:   "pr",
+		Short: "Local pull requests: propose, review and merge branches on this machine",
+		Long: `Keep pull requests locally: propose merging one branch into another, review
+the commits and the diff, discuss them, and merge with a merge commit, a
+squash, or a rebase. Everything stays on this machine (in gitdrop's state);
+merges create commits with scheduled dates like any other gitdrop commit.`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	pr.AddCommand(newPRCreate(opts), newPRList(opts), newPRView(opts), newPRDiff(opts),
+		newPRCheckout(opts), newPRComment(opts), newPREdit(opts), newPRState(opts, "close"),
+		newPRState(opts, "reopen"), newPRMerge(opts))
+	return pr
+}
+
+func parsePRNumber(arg string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimPrefix(arg, "#"))
+	if err != nil || n < 1 {
+		return 0, UsageError(fmt.Sprintf("not a pull request number: %q", arg))
+	}
+	return n, nil
+}
+
+// updatePRs loads the pull requests, runs fn and saves them, under the lock.
+func updatePRs(s *session, fn func(p *state.PRs) error) error {
+	return s.locked(func(st *state.Store) error {
+		p, err := st.LoadPRs(s.id)
+		if err != nil {
+			return err
+		}
+		if err := fn(&p); err != nil {
+			return err
+		}
+		return st.SavePRs(s.id, p)
+	})
+}
+
+func loadPR(s *session, n int) (state.PR, error) {
+	var pr state.PR
+	err := s.locked(func(st *state.Store) error {
+		p, err := st.LoadPRs(s.id)
+		if err != nil {
+			return err
+		}
+		i := p.Find(n)
+		if i < 0 {
+			return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+		}
+		pr = p.PRs[i]
+		return nil
+	})
+	return pr, err
+}
+
+// aheadBehind returns how many commits head has that base lacks, and the reverse.
+func aheadBehind(s *session, base, head string) (ahead, behind int, err error) {
+	res, err := s.opts.Git.Run(s.ctx, s.repo.Root, "rev-list", "--left-right", "--count", base+"..."+head)
+	if err != nil {
+		return 0, 0, err
+	}
+	f := strings.Fields(string(res.Stdout))
+	if len(f) != 2 {
+		return 0, 0, fmt.Errorf("git rev-list: unexpected output %q", res.Stdout)
+	}
+	behind, _ = strconv.Atoi(f[0])
+	ahead, _ = strconv.Atoi(f[1])
+	return ahead, behind, nil
+}
+
+func newPRCreate(opts Options) *cobra.Command {
+	var head, base, title, body string
+	cmd := &cobra.Command{
+		Use:   "create",
+		Short: "Propose merging a branch (default: the current one) into another",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			if head == "" {
+				if head = s.repo.Branch; head == "" {
+					return UsageError("HEAD is detached; name the branch to propose with --head")
+				}
+			}
+			if base == "" {
+				remotes, _ := git.Remotes(s.ctx, s.opts.Git, s.repo.Root)
+				base = git.DefaultBranch(s.ctx, s.opts.Git, s.repo.Root, queue.DefaultRemote(remotes), "")
+				if base == "" || base == head {
+					return UsageError("cannot tell which branch to merge into; name it with --base")
+				}
+			}
+			for _, b := range []string{head, base} {
+				if !git.BranchExists(s.ctx, s.opts.Git, s.repo.Root, b) {
+					return UsageError(fmt.Sprintf("no local branch %q", b))
+				}
+			}
+			if head == base {
+				return UsageError("a pull request needs two different branches")
+			}
+			ahead, _, err := aheadBehind(s, base, head)
+			if err != nil {
+				return GitError("cannot compare the branches", err)
+			}
+			if ahead == 0 {
+				return UsageError(fmt.Sprintf("%s has no commits that %s does not already have", head, base))
+			}
+			if title == "" {
+				title = head
+				if ahead == 1 {
+					if c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, head); err == nil {
+						title = c.Subject
+					}
+				}
+			}
+			email, err := s.email()
+			if err != nil {
+				return err
+			}
+			var created state.PR
+			err = updatePRs(s, func(p *state.PRs) error {
+				for _, pr := range p.PRs {
+					if pr.State == state.PROpen && pr.Head == head && pr.Base == base {
+						return UsageError(fmt.Sprintf("pull request #%d already proposes %s -> %s", pr.Number, head, base))
+					}
+				}
+				created = state.PR{Number: p.Next, Title: title, Body: body, Head: head, Base: base,
+					State: state.PROpen, Author: email, CreatedAt: s.now, UpdatedAt: s.now}
+				p.PRs = append(p.PRs, created)
+				p.Next++
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Created pull request #%d: %s -> %s (%s): %s\n",
+				created.Number, head, base, plural(ahead, "commit", "commits"), title)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&head, "head", "", "branch to merge (default: the current branch)")
+	cmd.Flags().StringVar(&base, "base", "", "branch to merge into (default: the main branch)")
+	cmd.Flags().StringVarP(&title, "title", "t", "", "title (default: the only commit's subject, or the branch name)")
+	cmd.Flags().StringVarP(&body, "body", "m", "", "description")
+	return cmd
+}
+
+func newPRList(opts Options) *cobra.Command {
+	var which string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List pull requests",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			switch which {
+			case "open", "merged", "closed", "all":
+			default:
+				return UsageError(fmt.Sprintf("--state must be open, merged, closed or all, got %q", which))
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			var all state.PRs
+			if err := updatePRs(s, func(p *state.PRs) error { all = *p; return nil }); err != nil {
+				return err
+			}
+			w := cmd.OutOrStdout()
+			shown := 0
+			for _, pr := range all.PRs {
+				if which != "all" && string(pr.State) != which {
+					continue
+				}
+				shown++
+				counts := ""
+				if pr.State == state.PROpen {
+					if ahead, behind, err := aheadBehind(s, pr.Base, pr.Head); err == nil {
+						counts = fmt.Sprintf("+%d -%d", ahead, behind)
+					} else {
+						counts = "(branch missing)"
+					}
+				}
+				fmt.Fprintf(w, "#%-3d %-7s %s -> %s  %s  %s\n", pr.Number, pr.State, pr.Head, pr.Base, counts, pr.Title)
+			}
+			switch {
+			case shown > 0:
+			case which == "all":
+				fmt.Fprintln(w, "No pull requests")
+			default:
+				fmt.Fprintf(w, "No %s pull requests\n", which)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&which, "state", "open", "open, merged, closed or all")
+	return cmd
+}
+
+func newPRView(opts Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "view <number>",
+		Short: "Show a pull request: its commits, files, mergeability and comments",
+		Args:  usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := parsePRNumber(args[0])
+			if err != nil {
+				return err
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			pr, err := loadPR(s, n)
+			if err != nil {
+				return err
+			}
+			printPR(cmd.OutOrStdout(), s, pr)
+			return nil
+		},
+	}
+}
+
+func printPR(w io.Writer, s *session, pr state.PR) {
+	fmt.Fprintf(w, "#%d %s\n", pr.Number, pr.Title)
+	fmt.Fprintf(w, "%s: %s -> %s, opened by %s on %s\n", pr.State, pr.Head, pr.Base, pr.Author, fmtTime(pr.CreatedAt))
+	if pr.Body != "" {
+		fmt.Fprintf(w, "\n%s\n", pr.Body)
+	}
+	switch pr.State {
+	case state.PRMerged:
+		fmt.Fprintf(w, "\nMerged into %s on %s as %s (%s)\n", pr.Base, fmtTime(*pr.MergedAt), short(pr.MergeCommit), pr.MergeMethod)
+	case state.PROpen:
+		ahead, behind, err := aheadBehind(s, pr.Base, pr.Head)
+		if err != nil {
+			fmt.Fprintln(w, "\nA branch of this pull request no longer exists")
+			break
+		}
+		fmt.Fprintf(w, "\n%s ahead of %s, %s behind\n", plural(ahead, "commit", "commits"), pr.Base, plural(behind, "commit", "commits"))
+		if res, err := git.MergeTree(s.ctx, s.opts.Git, s.repo.Root, "", pr.Base, pr.Head); err == nil {
+			if res.Clean {
+				fmt.Fprintln(w, "Merges cleanly")
+			} else {
+				fmt.Fprintf(w, "Conflicts in: %s\n", strings.Join(res.Conflicts, ", "))
+			}
+		}
+		if commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, "--topo-order", "--reverse", pr.Head, "--not", pr.Base); err == nil {
+			fmt.Fprintln(w, "\nCommits:")
+			for _, c := range commits {
+				fmt.Fprintf(w, "  %s  %-22s %s\n", short(c.ID), fmtTime(c.Latest()), c.Subject)
+			}
+		}
+		if res, err := s.opts.Git.Run(s.ctx, s.repo.Root, "diff", "--stat", pr.Base+"..."+pr.Head); err == nil && len(res.Stdout) > 0 {
+			fmt.Fprintf(w, "\nFiles:\n%s", res.Stdout)
+		}
+	}
+	if len(pr.Comments) > 0 {
+		fmt.Fprintln(w, "\nComments:")
+		for _, c := range pr.Comments {
+			fmt.Fprintf(w, "  %s on %s:\n", c.Author, fmtTime(c.At))
+			for _, line := range strings.Split(c.Body, "\n") {
+				fmt.Fprintf(w, "    %s\n", line)
+			}
+		}
+	}
+}
+
+func newPRDiff(opts Options) *cobra.Command {
+	return &cobra.Command{
+		Use:                "diff <number> [git diff options]",
+		Short:              "Show a pull request's changes (git diff base...head)",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hasAny(args, "-h", "--help") {
+				return cmd.Help()
+			}
+			// The number is the first argument that is not an option.
+			at := -1
+			for i, a := range args {
+				if !strings.HasPrefix(a, "-") {
+					at = i
+					break
+				}
+			}
+			if at < 0 {
+				return UsageError("name the pull request: gitdrop pr diff <number>")
+			}
+			n, err := parsePRNumber(args[at])
+			if err != nil {
+				return err
+			}
+			args = append(append([]string{}, args[:at]...), args[at+1:]...)
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			pr, err := loadPR(s, n)
+			if err != nil {
+				return err
+			}
+			rng := []string{pr.Base + "..." + pr.Head}
+			if pr.State == state.PRMerged {
+				rng = mergedRange(pr)
+			}
+			// The range goes before any "--" so it is not taken for a path.
+			paths := []string{}
+			for i, a := range args {
+				if a == "--" {
+					args, paths = args[:i], args[i:]
+					break
+				}
+			}
+			gitArgs := append(append(append([]string{"diff"}, args...), rng...), paths...)
+			code, err := s.rawRun(nil, gitArgs...)
+			if err != nil {
+				return err
+			}
+			return ExitStatus(code)
+		},
+	}
+}
+
+// mergedRange is what a merged pull request changed in its base.
+func mergedRange(pr state.PR) []string {
+	if pr.BaseCommit != "" {
+		return []string{pr.BaseCommit, pr.MergeCommit}
+	}
+	return []string{pr.MergeCommit + "^", pr.MergeCommit}
+}
+
+func newPRCheckout(opts Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "checkout <number>",
+		Short: "Switch to a pull request's branch",
+		Args:  usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := parsePRNumber(args[0])
+			if err != nil {
+				return err
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			pr, err := loadPR(s, n)
+			if err != nil {
+				return err
+			}
+			code, err := s.rawRun(nil, "switch", pr.Head)
+			if err != nil {
+				return err
+			}
+			return ExitStatus(code)
+		},
+	}
+}
+
+func newPRComment(opts Options) *cobra.Command {
+	var body string
+	cmd := &cobra.Command{
+		Use:   "comment <number> -m <text>",
+		Short: "Add a comment to a pull request",
+		Args:  usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(body) == "" {
+				return UsageError("give the comment with -m")
+			}
+			n, err := parsePRNumber(args[0])
+			if err != nil {
+				return err
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			email, err := s.email()
+			if err != nil {
+				return err
+			}
+			err = updatePRs(s, func(p *state.PRs) error {
+				i := p.Find(n)
+				if i < 0 {
+					return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+				}
+				p.PRs[i].Comments = append(p.PRs[i].Comments, state.Comment{Author: email, At: s.now, Body: body})
+				p.PRs[i].UpdatedAt = s.now
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Commented on pull request #%d\n", n)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&body, "message", "m", "", "comment text")
+	return cmd
+}
+
+func newPREdit(opts Options) *cobra.Command {
+	var title, body, base string
+	cmd := &cobra.Command{
+		Use:   "edit <number>",
+		Short: "Change a pull request's title, description or base branch",
+		Args:  usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := parsePRNumber(args[0])
+			if err != nil {
+				return err
+			}
+			if title == "" && body == "" && base == "" && !cmd.Flags().Changed("body") {
+				return UsageError("nothing to change: give --title, --body or --base")
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			if base != "" && !git.BranchExists(s.ctx, s.opts.Git, s.repo.Root, base) {
+				return UsageError(fmt.Sprintf("no local branch %q", base))
+			}
+			err = updatePRs(s, func(p *state.PRs) error {
+				i := p.Find(n)
+				if i < 0 {
+					return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+				}
+				pr := &p.PRs[i]
+				if pr.State != state.PROpen {
+					return UsageError(fmt.Sprintf("pull request #%d is %s", n, pr.State))
+				}
+				if title != "" {
+					pr.Title = title
+				}
+				if cmd.Flags().Changed("body") {
+					pr.Body = body
+				}
+				if base != "" {
+					if base == pr.Head {
+						return UsageError("the base cannot be the pull request's own branch")
+					}
+					pr.Base = base
+				}
+				pr.UpdatedAt = s.now
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Updated pull request #%d\n", n)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&title, "title", "t", "", "new title")
+	cmd.Flags().StringVarP(&body, "body", "m", "", "new description")
+	cmd.Flags().StringVar(&base, "base", "", "new base branch")
+	return cmd
+}
+
+func newPRState(opts Options, verb string) *cobra.Command {
+	short := "Close a pull request without merging it"
+	if verb == "reopen" {
+		short = "Reopen a closed pull request"
+	}
+	return &cobra.Command{
+		Use:   verb + " <number>",
+		Short: short,
+		Args:  usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := parsePRNumber(args[0])
+			if err != nil {
+				return err
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			err = updatePRs(s, func(p *state.PRs) error {
+				i := p.Find(n)
+				if i < 0 {
+					return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+				}
+				pr := &p.PRs[i]
+				switch {
+				case verb == "close" && pr.State != state.PROpen:
+					return UsageError(fmt.Sprintf("pull request #%d is %s, not open", n, pr.State))
+				case verb == "close":
+					pr.State = state.PRClosed
+					pr.HeadCommit, _ = git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, pr.Head)
+				case pr.State != state.PRClosed:
+					return UsageError(fmt.Sprintf("pull request #%d is %s, not closed", n, pr.State))
+				case !git.BranchExists(s.ctx, s.opts.Git, s.repo.Root, pr.Head):
+					return UsageError(fmt.Sprintf("branch %s no longer exists", pr.Head))
+				default:
+					pr.State = state.PROpen
+				}
+				pr.UpdatedAt = s.now
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			past := map[string]string{"close": "Closed", "reopen": "Reopened"}[verb]
+			fmt.Fprintf(cmd.OutOrStdout(), "%s pull request #%d\n", past, n)
+			return nil
+		},
+	}
+}
+
+func newPRMerge(opts Options) *cobra.Command {
+	var squash, rebase, mergeCommit, deleteBranch bool
+	var message string
+	cmd := &cobra.Command{
+		Use:   "merge <number> [--merge | --squash | --rebase]",
+		Short: "Merge a pull request into its base branch",
+		Long: `Merge a pull request without checking anything out, the way a hosting service
+does on its server: the result is computed in Git's object store and the base
+branch is moved to it (fast-forwarded in place if it is checked out).
+
+  --merge   a merge commit (default); merge commits never count
+  --squash  one commit with all the changes; takes a slot from the schedule
+  --rebase  the commits replayed onto the base, keeping their scheduled times
+
+A pull request with conflicts is refused; nothing changes.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := parsePRNumber(args[0])
+			if err != nil {
+				return err
+			}
+			method := "merge"
+			switch {
+			case boolCount(squash, rebase, mergeCommit) > 1:
+				return UsageError("choose one of --merge, --squash and --rebase")
+			case squash:
+				method = "squash"
+			case rebase:
+				method = "rebase"
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			return mergePR(cmd.OutOrStdout(), s, n, method, message, deleteBranch)
+		},
+	}
+	cmd.Flags().BoolVar(&mergeCommit, "merge", false, "create a merge commit (default)")
+	cmd.Flags().BoolVar(&squash, "squash", false, "squash into one commit")
+	cmd.Flags().BoolVar(&rebase, "rebase", false, "replay the commits onto the base")
+	cmd.Flags().BoolVarP(&deleteBranch, "delete-branch", "d", false, "delete the head branch after merging")
+	cmd.Flags().StringVarP(&message, "message", "m", "", "message for the merge or squash commit")
+	return cmd
+}
+
+func boolCount(bs ...bool) int {
+	n := 0
+	for _, b := range bs {
+		if b {
+			n++
+		}
+	}
+	return n
+}
+
+func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranch bool) error {
+	pr, err := loadPR(s, n)
+	if err != nil {
+		return err
+	}
+	if pr.State != state.PROpen {
+		return UsageError(fmt.Sprintf("pull request #%d is %s", n, pr.State))
+	}
+	baseTip, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+pr.Base)
+	if err != nil {
+		return UsageError(fmt.Sprintf("base branch %s no longer exists", pr.Base))
+	}
+	headTip, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+pr.Head)
+	if err != nil {
+		return UsageError(fmt.Sprintf("branch %s no longer exists", pr.Head))
+	}
+
+	// Sync first so commits made earlier keep their own labels.
+	var since int64
+	if err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		since = q.NextSeq
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	var newTip string
+	kind := state.KindMerge
+	if merged, _ := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, headTip, baseTip); merged {
+		newTip = baseTip // already in the base: just record it
+	} else {
+		switch method {
+		case "merge":
+			newTip, err = prMergeCommit(s, pr, baseTip, headTip, message)
+		case "squash":
+			kind = state.KindSquash
+			newTip, err = prSquash(s, pr, baseTip, headTip, message)
+		case "rebase":
+			kind = state.KindRebase
+			newTip, err = prRebase(s, pr, baseTip, headTip)
+		}
+		if err != nil {
+			return err
+		}
+		if err := advanceBranch(s, pr.Base, baseTip, newTip, n); err != nil {
+			return err
+		}
+	}
+
+	if err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		if newTip != baseTip {
+			if err := s.claimNew(q, pr.Base, baseTip, newTip, kind == state.KindMerge); err != nil {
+				return err
+			}
+		}
+		tagNew(q, since, kind, fmt.Sprintf("pull request #%d", n), n)
+		return nil
+	}); err != nil {
+		return err
+	}
+	err = updatePRs(s, func(p *state.PRs) error {
+		i := p.Find(n)
+		if i < 0 {
+			return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+		}
+		t := s.now
+		p.PRs[i].State, p.PRs[i].MergedAt, p.PRs[i].MergeMethod = state.PRMerged, &t, method
+		p.PRs[i].MergeCommit, p.PRs[i].BaseCommit, p.PRs[i].HeadCommit = newTip, baseTip, headTip
+		p.PRs[i].UpdatedAt = s.now
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "Merged pull request #%d into %s as %s (%s)\n", n, pr.Base, short(newTip), method)
+	if deleteBranch {
+		return deletePRBranch(w, s, pr)
+	}
+	return nil
+}
+
+func conflictError(pr state.PR, what string, files []string) error {
+	return WithHint(UnsupportedError(fmt.Sprintf("%s conflicts with %s in: %s", what, pr.Base, strings.Join(files, ", "))),
+		fmt.Sprintf("bring the branch up to date (`gitdrop switch %s && gitdrop merge %s`), resolve, commit, then merge again", pr.Head, pr.Base))
+}
+
+func prMergeCommit(s *session, pr state.PR, baseTip, headTip, message string) (string, error) {
+	res, err := git.MergeTree(s.ctx, s.opts.Git, s.repo.Root, "", baseTip, headTip)
+	if err != nil {
+		return "", GitError("cannot compute the merge", err)
+	}
+	if !res.Clean {
+		return "", conflictError(pr, "pull request #"+strconv.Itoa(pr.Number), res.Conflicts)
+	}
+	if message == "" {
+		message = fmt.Sprintf("Merge pull request #%d from %s\n\n%s", pr.Number, pr.Head, pr.Title)
+	}
+	when := later(s.now, s.floorAfter(baseTip, headTip))
+	id, err := git.CommitTree(s.ctx, s.opts.Git, s.repo.Root, res.Tree, []string{baseTip, headTip}, message, git.DateEnv(when))
+	if err != nil {
+		return "", GitError("cannot create the merge commit", err)
+	}
+	return id, nil
+}
+
+func prSquash(s *session, pr state.PR, baseTip, headTip, message string) (string, error) {
+	res, err := git.MergeTree(s.ctx, s.opts.Git, s.repo.Root, "", baseTip, headTip)
+	if err != nil {
+		return "", GitError("cannot compute the merge", err)
+	}
+	if !res.Clean {
+		return "", conflictError(pr, "pull request #"+strconv.Itoa(pr.Number), res.Conflicts)
+	}
+	if message == "" {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s (#%d)\n", pr.Title, pr.Number)
+		if pr.Body != "" {
+			fmt.Fprintf(&b, "\n%s\n", pr.Body)
+		}
+		if commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, "--topo-order", "--reverse", headTip, "--not", baseTip); err == nil && len(commits) > 1 {
+			b.WriteString("\n")
+			for _, c := range commits {
+				fmt.Fprintf(&b, "* %s\n", c.Subject)
+			}
+		}
+		message = strings.TrimRight(b.String(), "\n")
+	}
+	// The squashed commit is new work: it takes a slot like gitdrop commit.
+	var slot time.Time
+	err = s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		items, err := s.usage(*q)
+		if err != nil {
+			return err
+		}
+		a, err := schedule.Allocate(schedule.CommitRequest{RepositoryID: s.id, Now: s.now, NotBefore: s.floorAfter(baseTip)}, items, s.policy())
+		if err != nil {
+			return scheduleError(err)
+		}
+		slot = a.ScheduledAt
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	id, err := git.CommitTree(s.ctx, s.opts.Git, s.repo.Root, res.Tree, []string{baseTip}, message, git.DateEnv(slot))
+	if err != nil {
+		return "", GitError("cannot create the squashed commit", err)
+	}
+	return id, nil
+}
+
+func prRebase(s *session, pr state.PR, baseTip, headTip string) (string, error) {
+	commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, "--topo-order", "--reverse", headTip, "--not", baseTip)
+	if err != nil {
+		return "", GitError("cannot list the pull request's commits", err)
+	}
+	tip := baseTip
+	for _, c := range commits {
+		if len(c.Parents) != 1 {
+			return "", UnsupportedError(fmt.Sprintf("pull request #%d contains a merge commit (%s); use --merge or --squash", pr.Number, short(c.ID)))
+		}
+		res, err := git.MergeTree(s.ctx, s.opts.Git, s.repo.Root, c.Parents[0], tip, c.ID)
+		if err != nil {
+			return "", GitError("cannot replay "+short(c.ID), err)
+		}
+		if !res.Clean {
+			return "", conflictError(pr, "commit "+short(c.ID)+" ("+c.Subject+")", res.Conflicts)
+		}
+		msg, err := git.RawMessage(s.ctx, s.opts.Git, s.repo.Root, c.ID)
+		if err != nil {
+			return "", GitError("cannot read "+short(c.ID), err)
+		}
+		// Keep the author line (so the copy counts once with the original)
+		// and the scheduled time, unless the commit it now builds on is later.
+		committer := later(c.Latest(), s.floorAfter(tip))
+		env := []string{
+			"GIT_AUTHOR_NAME=" + c.Author.Name, "GIT_AUTHOR_EMAIL=" + c.Author.Email,
+			"GIT_AUTHOR_DATE=" + git.FormatDate(c.AuthorDate), "GIT_COMMITTER_DATE=" + git.FormatDate(committer),
+		}
+		if tip, err = git.CommitTree(s.ctx, s.opts.Git, s.repo.Root, res.Tree, []string{tip}, strings.TrimRight(msg, "\n"), env); err != nil {
+			return "", GitError("cannot replay "+short(c.ID), err)
+		}
+	}
+	return tip, nil
+}
+
+// advanceBranch moves branch from old to new: a fast-forward in the working
+// tree that has it checked out (so files and index follow), or a
+// compare-and-swap ref update if no working tree has it.
+func advanceBranch(s *session, branch, old, new string, pr int) error {
+	wts, err := git.Worktrees(s.ctx, s.opts.Git, s.repo.Root)
+	if err != nil {
+		return GitError("cannot list working trees", err)
+	}
+	for _, wt := range wts {
+		if wt.Branch != branch {
+			continue
+		}
+		if _, err := s.opts.Git.Run(s.ctx, wt.Path, "merge", "--ff-only", "--quiet", new); err != nil {
+			var ce *git.CommandError
+			detail := err.Error()
+			if errors.As(err, &ce) {
+				detail = ce.Stderr
+			}
+			return WithHint(UnsupportedError(fmt.Sprintf("cannot update %s in %s: %s", branch, wt.Path, detail)),
+				"commit or stash the local changes there, then merge again")
+		}
+		return nil
+	}
+	if err := git.UpdateRef(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+branch, new, old, fmt.Sprintf("gitdrop: merge pull request #%d", pr)); err != nil {
+		return GitError("cannot move "+branch+" (did it change meanwhile?)", err)
+	}
+	return nil
+}
+
+func deletePRBranch(w io.Writer, s *session, pr state.PR) error {
+	wts, err := git.Worktrees(s.ctx, s.opts.Git, s.repo.Root)
+	if err != nil {
+		return GitError("cannot list working trees", err)
+	}
+	for _, wt := range wts {
+		if wt.Branch != pr.Head {
+			continue
+		}
+		if wt.Path != s.repo.Root {
+			fmt.Fprintf(w, "Kept branch %s: it is checked out in %s\n", pr.Head, wt.Path)
+			return nil
+		}
+		if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "switch", "--quiet", pr.Base); err != nil {
+			return GitError("cannot leave "+pr.Head+" to delete it", err)
+		}
+	}
+	if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "branch", "-D", pr.Head); err != nil {
+		return GitError("cannot delete "+pr.Head, err)
+	}
+	fmt.Fprintf(w, "Deleted branch %s\n", pr.Head)
+	return nil
+}

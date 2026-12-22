@@ -93,6 +93,9 @@ func TestGlobalGitOptionsWorkForPassThrough(t *testing.T) {
 	}
 }
 
+// gitdropHelpFooter ends gitdrop's own help, never Git's.
+const gitdropHelpFooter = `Use "gitdrop [command] --help"`
+
 func TestOwnCommandsAreNotPassedToGit(t *testing.T) {
 	res := runMain(t, t.TempDir(), "", "version")
 	if res.code != 0 || res.out != "gitdrop test\n" {
@@ -101,31 +104,88 @@ func TestOwnCommandsAreNotPassedToGit(t *testing.T) {
 	// "help" with no topic, and no arguments at all, are gitdrop's own help.
 	for _, args := range [][]string{{}, {"help"}, {"--help"}, {"-h"}} {
 		res := runMain(t, t.TempDir(), "", args...)
-		if res.code != 0 || !strings.Contains(res.out, "gitdrop") || !strings.Contains(res.out, "Available Commands") {
+		if res.code != 0 || !strings.Contains(res.out, "gitdrop") || !strings.Contains(res.out, gitdropHelpFooter) {
 			t.Errorf("%v: %+v", args, res)
 		}
 	}
 	// "help" about a git command goes to git.
-	if res := runMain(t, t.TempDir(), "", "help", "-a"); res.code != 0 || !strings.Contains(res.out, "commit") || strings.Contains(res.out, "Available Commands") {
+	if res := runMain(t, t.TempDir(), "", "help", "-a"); res.code != 0 || !strings.Contains(res.out, "commit") || strings.Contains(res.out, gitdropHelpFooter) {
 		t.Errorf("help -a: %.200q", res.out)
 	}
 }
 
-func TestCommandsGitdropMustHandleAreNeverSilentlyPassedThrough(t *testing.T) {
+func TestOwnCommandsRunThroughGitdropNotGit(t *testing.T) {
 	r := testutil.NewRepo(t)
 	r.CommitFile("a.txt", "a\n", "first")
-	before := r.Git("rev-parse", "HEAD")
 	r.Write("b.txt", "b\n")
 	r.Git("add", "b.txt")
 
-	for _, name := range []string{"commit", "push", "force"} {
-		res := runMain(t, r.Dir, "", name, "-m", "should not be created by plain git")
-		if res.code != 1 || !strings.Contains(res.errOut, "not available yet") {
-			t.Errorf("%s: %+v", name, res)
-		}
+	res := runMain(t, r.Dir, "", "commit", "-m", "scheduled")
+	if res.code != 0 || !strings.Contains(res.errOut, "#1 queued for") {
+		t.Fatalf("commit: %+v", res)
+	}
+	if res := runMain(t, r.Dir, "", "queue"); res.code != 0 || !strings.Contains(res.out, "scheduled") {
+		t.Errorf("queue: %+v", res)
+	}
+}
+
+func TestEscapeHatchAlwaysRunsPlainGit(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.CommitFile("a.txt", "a\n", "first")
+	res := runMain(t, r.Dir, "", "git", "commit", "--allow-empty", "-q", "-m", "plain")
+	if res.code != 0 || strings.Contains(res.errOut, "queued") {
+		t.Fatalf("git commit: %+v", res)
+	}
+	if got := r.Git("log", "-1", "--format=%s"); got != "plain" {
+		t.Errorf("HEAD subject = %q, want plain", got)
+	}
+}
+
+func TestAliasForAnOwnCommandIsRefusedButOthersRun(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.CommitFile("a.txt", "a\n", "first")
+	before := r.Git("rev-parse", "HEAD")
+	r.Git("config", "alias.ci", "commit -v")
+	r.Git("config", "alias.lg", "log --format=%s")
+	r.Git("config", "alias.sh", "!echo shell")
+
+	res := runMain(t, r.Dir, "", "ci", "--allow-empty", "-m", "sneaky")
+	if res.code != 1 || !strings.Contains(res.errOut, "gitdrop commit -v") || !strings.Contains(res.errOut, "gitdrop git ci") {
+		t.Errorf("ci: %+v", res)
 	}
 	if after := r.Git("rev-parse", "HEAD"); after != before {
-		t.Error("an unimplemented gitdrop command must not run git commit")
+		t.Error("an alias for commit must not create a plain Git commit")
+	}
+	if res := runMain(t, r.Dir, "", "lg"); res.code != 0 || res.out != "first\n" {
+		t.Errorf("lg: %+v", res)
+	}
+	if res := runMain(t, r.Dir, "", "sh"); res.code != 0 || res.out != "shell\n" {
+		t.Errorf("shell alias: %+v", res)
+	}
+}
+
+func TestAutocorrectCannotTurnATypoIntoPlainCommit(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.CommitFile("a.txt", "a\n", "first")
+	before := r.Git("rev-parse", "HEAD")
+	r.Git("config", "help.autocorrect", "immediate")
+	res := runMain(t, r.Dir, "", "comit", "--allow-empty", "-m", "typo")
+	if res.code == 0 {
+		t.Errorf("comit: %+v", res)
+	}
+	if after := r.Git("rev-parse", "HEAD"); after != before {
+		t.Error("autocorrect must not run plain git commit")
+	}
+}
+
+func TestAutocorrectRuns(t *testing.T) {
+	for v, want := range map[string]bool{
+		"": false, "0": false, "never": false, "prompt": false, "show": false, "false": false,
+		"immediate": true, "true": true, "1": true, "10": true, "-1": true, " Immediate ": true,
+	} {
+		if got := autocorrectRuns(v); got != want {
+			t.Errorf("autocorrectRuns(%q) = %v, want %v", v, got, want)
+		}
 	}
 }
 

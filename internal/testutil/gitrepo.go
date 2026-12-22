@@ -14,13 +14,19 @@ import (
 
 // IsolateGit makes Git ignore the developer's global and system configuration
 // and fixes identity and dates, so tests behave the same on every machine. It
-// uses t.Setenv, so tests that call it cannot run in parallel.
+// also points gitdrop's config and state into the temporary home, so a test
+// never touches the developer's real gitdrop files. It uses t.Setenv, so
+// tests that call it cannot run in parallel.
 func IsolateGit(t testing.TB) {
 	t.Helper()
 	home := t.TempDir()
 	for k, v := range map[string]string{
 		"HOME":                home,
 		"XDG_CONFIG_HOME":     filepath.Join(home, ".config"),
+		"XDG_STATE_HOME":      filepath.Join(home, ".local", "state"),
+		"GITDROP_CONFIG":      filepath.Join(home, ".config", "gitdrop"),
+		"GITDROP_STATE":       filepath.Join(home, ".local", "state", "gitdrop"),
+		"GITDROP_NOW":         "",
 		"GIT_CONFIG_GLOBAL":   os.DevNull,
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_AUTHOR_NAME":     "Test Author",

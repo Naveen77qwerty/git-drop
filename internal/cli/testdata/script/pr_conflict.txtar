@@ -1,0 +1,33 @@
+# A pull request that conflicts with its base is refused; nothing changes.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+exec git switch -qc feature
+edit a.txt feature
+exec gitdrop commit -qam 'feature edits a'
+exec git switch -q main
+edit a.txt main
+exec gitdrop commit -qam 'main edits a'
+exec git rev-parse main
+cp stdout $WORK/main-before
+
+exec gitdrop pr create --head feature
+exec gitdrop pr view 1
+stdout '^Conflicts in: a.txt$'
+
+! exec gitdrop pr merge 1
+stderr 'pull request #1 conflicts with main in: a.txt'
+stderr 'hint: bring the branch up to date'
+! exec gitdrop pr merge 1 --squash
+stderr 'conflicts with main in: a.txt'
+! exec gitdrop pr merge 1 --rebase
+stderr 'commit [0-9a-f]{7} \(feature edits a\) conflicts with main in: a.txt'
+
+exec git rev-parse main
+cmp stdout $WORK/main-before
+exec gitdrop pr list
+stdout '^#1 +open'

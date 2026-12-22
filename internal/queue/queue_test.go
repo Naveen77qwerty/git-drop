@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -104,6 +105,44 @@ func TestFutureCommitHoldsBackEverythingAfterIt(t *testing.T) {
 	lane, _ = mustSync(t, r, &q, now.Add(14*time.Hour)).Lane("main")
 	if id, n := lane.PushTarget(); id != r.Git("rev-parse", "HEAD") || n != 3 {
 		t.Errorf("later PushTarget = %s, %d", id, n)
+	}
+}
+
+func TestBranchMovesOnlyAlongItsFirstParentChain(t *testing.T) {
+	r := setup(t)
+	r.Git("switch", "-q", "-c", "feature")
+	r.CommitFileAt("f.txt", "f\n", "feature, due", now.Add(-time.Hour))
+	r.Git("switch", "-q", "main")
+	r.CommitFileAt("m.txt", "m\n", "main, due", now.Add(-time.Hour))
+	mergeAt := now.Add(2 * time.Hour)
+	r.GitEnv([]string{"GIT_AUTHOR_DATE=" + mergeAt.Format(time.RFC3339), "GIT_COMMITTER_DATE=" + mergeAt.Format(time.RFC3339)},
+		"merge", "-q", "--no-edit", "feature")
+	q := state.NewQueue()
+	lane, _ := mustSync(t, r, &q, now).Lane("main")
+
+	// The feature commit is due, but main may only send "main, due": sending
+	// the feature commit alone would show it on main without its merge.
+	status := map[string]string{}
+	for _, c := range lane.Commits {
+		status[c.Subject] = fmt.Sprintf("due=%v ready=%v", c.Due, c.Ready)
+	}
+	want := map[string]string{
+		"main, due":              "due=true ready=true",
+		"feature, due":           "due=true ready=false",
+		"Merge branch 'feature'": "due=false ready=false",
+	}
+	if !reflect.DeepEqual(status, want) {
+		t.Errorf("status = %v\nwant %v", status, want)
+	}
+	if _, n := lane.PushTarget(); n != 1 {
+		t.Errorf("PushTarget sends %d commits, want 1", n)
+	}
+	if got := lane.NextAt(); !got.Equal(mergeAt) {
+		t.Errorf("NextAt = %v, want the merge's time %v", got, mergeAt)
+	}
+	lane, _ = mustSync(t, r, &q, mergeAt).Lane("main")
+	if _, n := lane.PushTarget(); n != 3 || !lane.NextAt().IsZero() {
+		t.Errorf("at the merge's time: PushTarget sends %d, NextAt %v", n, lane.NextAt())
 	}
 }
 

@@ -3,26 +3,32 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/spf13/cobra"
 )
 
-// gitdropOwn are commands answered by the gitdrop command tree itself.
-var gitdropOwn = map[string]bool{
-	"version": true, "help": true, "completion": true,
-	"__complete": true, "__completeNoDesc": true,
+// cobraBuiltins are commands Cobra adds on its own when the tree runs.
+var cobraBuiltins = map[string]bool{
+	"help": true, "completion": true, "__complete": true, "__completeNoDesc": true,
 }
 
-// gitdropReserved are names gitdrop owns or will own. They are never handed to
-// git: running plain `git commit` or `git push` behind the user's back would
-// skip scheduling and the push guard. Remove a name from this list when its
-// command is registered on the root command.
-var gitdropReserved = map[string]bool{
-	"commit": true, "force": true, "push": true,
-	"queue": true, "plan": true, "limit": true,
-	"setup": true, "doctor": true, "uninstall": true,
+// isOwn reports whether name is one of gitdrop's commands. Every name gitdrop
+// owns is reserved: it never falls through to Git, because plain `git commit`
+// or `git push` behind the user's back would skip scheduling and the guard.
+func isOwn(root *cobra.Command, name string) bool {
+	if cobraBuiltins[name] {
+		return true
+	}
+	for _, c := range root.Commands() {
+		if c.Name() == name || c.HasAlias(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // gitValueOptions are git's global options that take their value as the next
@@ -68,9 +74,9 @@ func Main(opts Options, args []string) int {
 	root := NewRootCommand(opts)
 
 	global, sub, rest := splitGlobalOptions(args)
-	own := gitdropOwn[sub] || gitdropReserved[sub]
+	own := isOwn(root, sub)
 	// "gitdrop help log" asks git about log; only gitdrop's own topics stay here.
-	if sub == "help" && len(rest) > 0 && !gitdropOwn[rest[0]] && !gitdropReserved[rest[0]] {
+	if sub == "help" && len(rest) > 0 && !isOwn(root, rest[0]) {
 		own = false
 	}
 
@@ -78,26 +84,34 @@ func Main(opts Options, args []string) int {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "-h" || args[0] == "--help")):
 		root.SetArgs(args)
 		return Execute(root, opts.Err)
+	case sub == "git" && len(global) == 0:
+		// The escape hatch: always Git, even for names gitdrop owns.
+		return passThrough(opts, rest, false)
 	case own && len(global) > 0:
 		return report(UsageError(fmt.Sprintf(
 			"gitdrop %s does not accept a global git option (%s) before it; run it from inside the repository",
 			sub, strings.Join(global, " "))), root, opts.Err)
-	case gitdropReserved[sub]:
-		return report(UnsupportedError(fmt.Sprintf("gitdrop %s is not available yet", sub)), root, opts.Err)
 	case own:
 		root.SetArgs(args)
 		return Execute(root, opts.Err)
 	default:
-		return passThrough(opts, args)
+		return passThrough(opts, args, true)
 	}
 }
 
-func passThrough(opts Options, args []string) int {
-	dir := opts.Dir
-	if dir == "" {
-		var err error
-		if dir, err = os.Getwd(); err != nil {
-			return report(StateError("cannot determine the working directory", err), nil, opts.Err)
+// passThrough runs git with args. When guard is set it first refuses an alias
+// that would run a command gitdrop owns as plain Git (`gitdrop ci` with
+// alias.ci=commit), and keeps help.autocorrect from turning a typo into such
+// a command without asking.
+func passThrough(opts Options, args []string, guard bool) int {
+	dir, err := opts.dir()
+	if err != nil {
+		return report(err, nil, opts.Err)
+	}
+	if guard {
+		var refuse error
+		if args, refuse = guardAliases(opts, dir, args); refuse != nil {
+			return report(refuse, nil, opts.Err)
 		}
 	}
 	code, err := opts.Git.RunInteractive(context.Background(), dir, gitIO(opts), nil, args...)
@@ -107,4 +121,44 @@ func passThrough(opts Options, args []string) int {
 	return code
 }
 
+// guardAliases checks the alias for the subcommand and help.autocorrect with
+// a single git config call. It returns the arguments to run.
+func guardAliases(opts Options, dir string, args []string) ([]string, error) {
+	global, sub, _ := splitGlobalOptions(args)
+	if sub == "" {
+		return args, nil
+	}
+	pattern := `^(alias\.` + regexp.QuoteMeta(strings.ToLower(sub)) + `|help\.autocorrect)$`
+	values, err := git.ConfigMatching(context.Background(), opts.Git, dir, pattern)
+	if err != nil {
+		return args, nil // no usable config (for example git missing): let git report it
+	}
+	root := NewRootCommand(opts)
+	if alias, ok := values["alias."+strings.ToLower(sub)]; ok && !strings.HasPrefix(alias, "!") {
+		if fields := strings.Fields(alias); len(fields) > 0 && isOwn(root, fields[0]) && fields[0] != "help" {
+			return nil, WithHint(UnsupportedError(fmt.Sprintf(
+				"%q is a Git alias for %q, which gitdrop handles itself; running it as plain Git would skip gitdrop", sub, alias)),
+				fmt.Sprintf("run `gitdrop %s` instead, or `gitdrop git %s` for plain Git", alias, sub))
+		}
+	}
+	if !autocorrectRuns(values["help.autocorrect"]) {
+		return args, nil
+	}
+	// Autocorrect would run its guess unasked; ask Git for suggestions only.
+	out := append([]string{"-c", "help.autocorrect=0"}, global...)
+	return append(out, args[len(global):]...), nil
+}
+
 func gitIO(opts Options) git.IO { return git.IO{In: opts.In, Out: opts.Out, Err: opts.Err} }
+
+// autocorrectRuns reports whether a help.autocorrect value makes Git run its
+// guess without asking: "immediate", a boolean true, or a nonzero number of
+// deciseconds (negative means immediately). "prompt", "never" and 0 do not.
+func autocorrectRuns(v string) bool {
+	switch v = strings.ToLower(strings.TrimSpace(v)); v {
+	case "immediate", "true", "yes", "on":
+		return true
+	}
+	n, err := strconv.Atoi(v)
+	return err == nil && n != 0
+}

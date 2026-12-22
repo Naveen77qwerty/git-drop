@@ -1,0 +1,42 @@
+# setup registers the repository and installs the pre-push guard; doctor
+# checks the setup; uninstall removes the guard (and with --purge, the state).
+
+exec git init -q repo
+cd repo
+exec gitdrop setup
+stdout '^Repository .*/repo \(id [0-9a-f]{32}\)$'
+stdout '^Daily limit: 20 \(global default\)$'
+stdout '^Pre-push hook: .*/repo/.git/hooks/pre-push$'
+exec git config gitdrop.id
+stdout '^[0-9a-f]{32}$'
+
+exec gitdrop doctor
+stdout '^ok    git version'
+stdout '^ok    gitdrop is on PATH'
+stdout '^ok    pre-push hook installed$'
+stdout '^warn  GITDROP_NOW is set'
+
+# An alias that would run a gitdrop command as plain Git is reported.
+exec git config alias.ci commit
+exec gitdrop doctor
+stdout '^warn  `git ci` \(commit\) runs plain Git and skips gitdrop; use `gitdrop commit`$'
+
+exec gitdrop limit 3
+exec gitdrop uninstall
+stdout '^Removed pre-push hook .*/.git/hooks/pre-push$'
+stdout '^Unregistered .*/repo$'
+! exists .git/hooks/pre-push
+# Without --purge the settings stay.
+exec gitdrop limit
+stdout '^Daily limit: 3 \(set for this repository\)$'
+
+exec gitdrop uninstall --purge
+stdout '^Removed the queue, local pull requests and settings for this repository$'
+! exec git config gitdrop.id
+exec gitdrop limit
+stdout '^Daily limit: 20 \(global default\)$'
+
+# core.hooksPath is honoured.
+exec git config core.hooksPath .githooks
+exec gitdrop setup
+exists .githooks/pre-push

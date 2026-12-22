@@ -1,0 +1,56 @@
+# --date YYYY-MM-DD schedules a commit on a UTC day (the first free hourly slot
+# from 00:00); --at HH:MM gives the exact time. A branch never goes out of
+# order: a commit cannot be dated before the commit it builds on.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+edit a.txt 1
+exec gitdrop commit --date 2026-12-25 -qam christmas
+stderr '#1 queued for 2026-12-25 00:00 UTC \(1 of 20 on 2026-12-25\)'
+
+edit a.txt 2
+exec gitdrop commit --date 2026-12-25 --at 09:30 -qam 'christmas morning'
+stderr '#2 queued for 2026-12-25 09:30 UTC \(2 of 20 on 2026-12-25\)'
+
+# Without --date, the next commit still comes after its parent: on the 25th.
+edit a.txt 3
+exec gitdrop commit -qam 'after christmas morning'
+stderr '#3 queued for 2026-12-25 10:00 UTC \(after the commit it builds on; 3 of 20 on 2026-12-25\)'
+
+# Earlier than the commit it builds on: refused, nothing is committed.
+edit a.txt 4
+! exec gitdrop commit --date 2026-12-24 -qam 'too early'
+stderr 'requested time is before the commit it builds on'
+! exec gitdrop commit --date 2026-12-25 --at 08:00 -qam 'too early'
+stderr 'requested time is before the commit it builds on'
+
+# A day in the past: refused.
+! exec gitdrop commit --date 2026-12-21 -qam past
+stderr 'requested time is in the past: 2026-12-21 is before today \(UTC\)'
+
+# Malformed dates and times are usage errors (exit status 2).
+! exec gitdrop commit --date yesterday -qam x
+stderr '--date takes a UTC calendar date as YYYY-MM-DD, got "yesterday"'
+! exec gitdrop commit --at 09:30 -qam x
+stderr '--at needs --date'
+! exec gitdrop commit --date 2026-12-26 --at 25:00 -qam x
+stderr '--at takes a UTC time of day as HH:MM or HH:MM:SS, got "25:00"'
+
+# A full day named explicitly is refused (the limit is per day).
+exec gitdrop limit 3
+! exec gitdrop commit --date 2026-12-25 --at 23:00 -qam 'fourth on the 25th'
+stderr '2026-12-25 is full: the daily limit of 3 commits is reached'
+stderr 'hint: pick another date, or use `gitdrop force` to go over the limit'
+
+exec git log --format='%s %ad' --date=iso-strict
+cmp stdout $WORK/log.golden
+
+-- log.golden --
+after christmas morning 2026-12-25T10:00:00Z
+christmas morning 2026-12-25T09:30:00Z
+christmas 2026-12-25T00:00:00Z
+base 2026-12-01T09:00:00Z

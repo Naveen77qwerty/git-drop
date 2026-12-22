@@ -1,0 +1,42 @@
+# --amend keeps the commit on its day: the author date (which counts) stays,
+# the queue entry follows the new commit. --amend --date moves the commit to
+# another day instead, freeing its old slot.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+edit a.txt 1
+exec gitdrop commit -qam 'first try'
+stderr '#1 queued for 2026-12-22 10:00 UTC'
+
+# An hour later, fix the message and add a file.
+env GITDROP_NOW=2026-12-22T11:00:00Z
+edit b.txt more
+exec git add b.txt
+exec gitdrop commit -q --amend -m 'first, done right'
+exec git log -1 --format='%s|%ad|%cd' --date=iso-strict
+stdout '^first, done right\|2026-12-22T10:00:00Z\|2026-12-22T11:00:00Z$'
+exec git show --stat --format= HEAD
+stdout 'b.txt'
+
+# Still entry #1, still one commit counted today.
+exec gitdrop queue
+stdout '#1 .* first, done right'
+stdout 'Today 2026-12-22 \(UTC\): 1 of 20 counted'
+
+# Move it to the 24th: a new entry replaces #1, and today's count drops to 0.
+exec gitdrop commit -q --amend --no-edit --date 2026-12-24
+stderr '#2 queued for 2026-12-24 00:00 UTC'
+exec git log -1 --format='%s|%ad|%cd' --date=iso-strict
+stdout '^first, done right\|2026-12-24T00:00:00Z\|2026-12-24T00:00:00Z$'
+exec gitdrop queue
+stdout '#2 .* waiting +commit +first, done right'
+! stdout '#1 '
+stdout 'Today 2026-12-22 \(UTC\): 0 of 20 counted'
+
+# --reset-author would take a new author date behind gitdrop's back: refused.
+! exec gitdrop commit --amend --reset-author --no-edit
+stderr '--reset-author is not supported'

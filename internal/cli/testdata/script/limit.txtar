@@ -1,0 +1,34 @@
+# Every repository starts at the global default of 20 commits a day; each can
+# have its own limit, and the default can be changed for all the others.
+
+exec git init -q repo
+cd repo
+exec gitdrop limit
+stdout '^Daily limit: 20 \(global default\)$'
+stdout '^Global default: 20$'
+stdout '^Today 2026-12-22 \(UTC\): 0 counted, 20 left$'
+
+exec gitdrop limit 5
+stdout '^Daily limit: 5 \(set for this repository\)$'
+
+exec gitdrop limit --global 10
+stdout '^Global default: 10$'
+exec gitdrop limit
+stdout '^Daily limit: 5 \(set for this repository\)$'
+stdout '^Global default: 10$'
+
+# Another repository gets the new default.
+cd $WORK
+exec git init -q other
+cd other
+exec gitdrop limit
+stdout '^Daily limit: 10 \(global default\)$'
+
+cd $WORK/repo
+exec gitdrop limit --unset
+stdout '^Daily limit: 10 \(global default\)$'
+
+! exec gitdrop limit 0
+stderr 'the limit must be a positive whole number, got "0"'
+! exec gitdrop limit --unset 3
+stderr '--unset takes no number'

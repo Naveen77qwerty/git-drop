@@ -1,0 +1,195 @@
+package cli
+
+import (
+	"strings"
+	"time"
+
+	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/Naveen77qwerty/git-drop/internal/schedule"
+	"github.com/Naveen77qwerty/git-drop/internal/state"
+	"github.com/spf13/cobra"
+)
+
+// valueOptions are options of merge, cherry-pick, revert and pull whose value
+// is the next argument, so it is not mistaken for a revision.
+var valueOptions = map[string]bool{
+	"-m": true, "--message": true, "-F": true, "--file": true,
+	"-s": true, "--strategy": true, "-X": true, "--strategy-option": true,
+	"--cleanup": true, "--into-name": true, "--mainline": true,
+	"--upstream": true, "--onto": true, "-x": false,
+}
+
+// positional returns the arguments that are not options or option values.
+func positional(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return append(out, args[i+1:]...)
+		case valueOptions[a]:
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func hasAny(args []string, opts ...string) bool {
+	for _, a := range args {
+		for _, o := range opts {
+			if a == o || strings.HasPrefix(a, o+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// wrapper builds a command that runs a Git command with gitdrop's dates.
+func wrapper(opts Options, name, short, long string, run func(s *session, args []string) error) *cobra.Command {
+	return &cobra.Command{
+		Use:                name + " [git " + name + " options]",
+		Short:              short,
+		Long:               long,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hasAny(args, "-h", "--help") {
+				return cmd.Help()
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			return run(s, args)
+		},
+	}
+}
+
+// plain runs a Git command unchanged and resyncs the queue afterwards.
+func plain(s *session, args ...string) error {
+	code, err := s.rawRun(nil, args...)
+	if err != nil {
+		return err
+	}
+	if _, _, err := s.sync(); err != nil {
+		return err
+	}
+	return ExitStatus(code)
+}
+
+func newMergeCommand(opts Options) *cobra.Command {
+	return wrapper(opts, "merge", "Merge, dating the merge commit after both sides",
+		`Run git merge. A merge commit is dated now, or just after the later of the
+two sides if either is scheduled for later, so the branch stays in order.
+Merge commits never count toward the daily limit. If the merge stops on a
+conflict, resolve it and finish with gitdrop commit (or gitdrop merge
+--continue).`,
+		func(s *session, args []string) error {
+			if hasAny(args, "--abort", "--quit") {
+				return plain(s, append([]string{"merge"}, args...)...)
+			}
+			revs := append([]string{"HEAD"}, positional(args)...)
+			if hasAny(args, "--continue") {
+				revs = append(revs, "MERGE_HEAD")
+			}
+			when := later(s.now, s.floorAfter(revs...))
+			return runRecorded(s, state.KindMerge, "gitdrop merge", 0, git.DateEnv(when), append([]string{"merge"}, args...)...)
+		})
+}
+
+func newRebaseCommand(opts Options) *cobra.Command {
+	return wrapper(opts, "rebase", "Rebase, keeping each commit's scheduled time",
+		`Run git rebase with --committer-date-is-author-date, so every replayed commit
+keeps its scheduled time instead of taking "now". Queue entries follow their
+commits to the new IDs (the author, time and subject identify them).`,
+		func(s *session, args []string) error {
+			control := hasAny(args, "--continue", "--abort", "--skip", "--quit", "--edit-todo", "--show-current-patch")
+			gitArgs := []string{"rebase"}
+			if !control {
+				gitArgs = append(gitArgs, "--committer-date-is-author-date")
+			}
+			return plain(s, append(gitArgs, args...)...)
+		})
+}
+
+func newCherryPickCommand(opts Options) *cobra.Command {
+	return wrapper(opts, "cherry-pick", "Cherry-pick, dating the copies after the current branch tip",
+		`Run git cherry-pick. A copy keeps the original's author date (so a commit and
+its copy count once) and gets a committer date no earlier than the branch tip,
+so the branch stays in order.`,
+		func(s *session, args []string) error {
+			if hasAny(args, "--abort", "--quit") {
+				return plain(s, append([]string{"cherry-pick"}, args...)...)
+			}
+			when := later(s.now, s.floorAfter("HEAD"))
+			env := []string{"GIT_COMMITTER_DATE=" + git.FormatDate(when)}
+			return runRecorded(s, state.KindCherryPick, "gitdrop cherry-pick", 0, env, append([]string{"cherry-pick"}, args...)...)
+		})
+}
+
+func newRevertCommand(opts Options) *cobra.Command {
+	return wrapper(opts, "revert", "Revert a commit with a time from the daily schedule",
+		`Run git revert. Reverting one commit takes a slot from the daily schedule,
+like gitdrop commit (a full day moves it to the next day with room). Reverting
+several commits at once dates them all just after the branch tip.`,
+		func(s *session, args []string) error {
+			if hasAny(args, "--abort", "--quit", "--skip") {
+				return plain(s, append([]string{"revert"}, args...)...)
+			}
+			revs := positional(args)
+			single := len(revs) == 1 && !strings.Contains(revs[0], "..") &&
+				!hasAny(args, "--no-commit", "-n", "--continue")
+			if !single {
+				when := later(s.now, s.floorAfter("HEAD"))
+				return runRecorded(s, state.KindRevert, "gitdrop revert", 0, git.DateEnv(when), append([]string{"revert"}, args...)...)
+			}
+			req := schedule.CommitRequest{RepositoryID: s.id, Now: s.now, NotBefore: s.floorAfter("HEAD")}
+			return scheduledCommit(s, scheduled{
+				req: req, kind: state.KindRevert,
+				build: func(slot time.Time) ([]string, []string) {
+					return append([]string{"revert"}, args...), git.DateEnv(slot)
+				},
+			})
+		})
+}
+
+func newPullCommand(opts Options) *cobra.Command {
+	return wrapper(opts, "pull", "Pull, dating a merge commit after both sides",
+		`Run git pull. When the pull creates a merge commit it is dated no earlier than
+the branch tip, so local commits scheduled for later stay in order. When the
+pull rebases, replayed commits keep their author dates; the queue follows them.`,
+		func(s *session, args []string) error {
+			if pullRebases(s, args) {
+				return plain(s, append([]string{"pull"}, args...)...)
+			}
+			when := later(s.now, s.floorAfter("HEAD"))
+			return runRecorded(s, state.KindMerge, "gitdrop pull", 0, git.DateEnv(when), append([]string{"pull"}, args...)...)
+		})
+}
+
+// pullRebases reports whether git pull with args would rebase rather than merge.
+func pullRebases(s *session, args []string) bool {
+	for i := len(args) - 1; i >= 0; i-- {
+		a := args[i]
+		switch {
+		case a == "--no-rebase" || a == "--rebase=false":
+			return false
+		case a == "-r" || a == "--rebase" || strings.HasPrefix(a, "--rebase="):
+			return true
+		}
+	}
+	for _, key := range []string{"branch." + s.repo.Branch + ".rebase", "pull.rebase"} {
+		if v, ok, _ := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, key); ok {
+			switch strings.ToLower(v) {
+			case "true", "merges", "m", "interactive", "i", "1", "yes", "on":
+				return true
+			default:
+				return false
+			}
+		}
+	}
+	return false
+}

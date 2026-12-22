@@ -1,0 +1,317 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/Naveen77qwerty/git-drop/internal/queue"
+	"github.com/Naveen77qwerty/git-drop/internal/state"
+	"github.com/spf13/cobra"
+)
+
+// leaseBare marks --force-with-lease given without a value. A ref name cannot
+// contain "*", so it never collides with a real <ref>[:<expect>] value.
+const leaseBare = "*"
+
+type pushFlags struct {
+	all, allDue, dryRun, setUpstream, quiet, verbose, noVerify, forceIfIncludes, force bool
+	lease                                                                              string
+	pushOptions                                                                        []string
+}
+
+// gitArgs returns the git push options these flags translate to.
+func (f pushFlags) gitArgs() []string {
+	var args []string
+	add := func(on bool, opt string) {
+		if on {
+			args = append(args, opt)
+		}
+	}
+	add(f.dryRun, "--dry-run")
+	add(f.quiet, "--quiet")
+	add(f.verbose, "--verbose")
+	add(f.noVerify, "--no-verify")
+	add(f.forceIfIncludes, "--force-if-includes")
+	switch f.lease {
+	case "":
+	case leaseBare:
+		args = append(args, "--force-with-lease")
+	default:
+		args = append(args, "--force-with-lease="+f.lease)
+	}
+	for _, o := range f.pushOptions {
+		args = append(args, "--push-option="+o)
+	}
+	return args
+}
+
+func newPushCommand(opts Options) *cobra.Command {
+	var f pushFlags
+	cmd := &cobra.Command{
+		Use:   "push [<remote> [<branch>]]",
+		Short: "Push each branch's due commits, oldest first, holding back the rest",
+		Long: `Push the commits whose time has come. A branch's local commits leave in the
+order they were made (first in, first out): gitdrop pushes the longest run of
+due commits from the oldest, and stops at the first commit scheduled for
+later. Nothing is rewritten; the remote simply receives fewer commits.
+
+With no arguments the current branch is pushed to its upstream (or, for a new
+branch, to origin under the same name). --all pushes every branch; --all-due
+pushes every branch of every registered repository (for a timer or cron job).`,
+		Args: usageArgs(cobra.MaximumNArgs(2)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if f.force {
+				return WithHint(SafetyError("plain --force is refused: it can overwrite work on the remote"),
+					"use --force-with-lease (safe after an amend or rebase), or `gitdrop git push --force` for plain Git")
+			}
+			if f.allDue {
+				if len(args) > 0 || f.all {
+					return UsageError("--all-due takes no other target")
+				}
+				return pushAllDue(opts, f)
+			}
+			s, err := openSession(opts)
+			if err != nil {
+				return err
+			}
+			return pushRepo(s, f, args)
+		},
+	}
+	fl := cmd.Flags()
+	fl.BoolVar(&f.all, "all", false, "push every branch of this repository")
+	fl.BoolVar(&f.allDue, "all-due", false, "push every branch of every registered repository")
+	fl.BoolVarP(&f.dryRun, "dry-run", "n", false, "show what would be pushed")
+	fl.BoolVarP(&f.setUpstream, "set-upstream", "u", false, "make the remote branch the upstream of a new branch")
+	fl.BoolVarP(&f.quiet, "quiet", "q", false, "pass --quiet to git push")
+	fl.BoolVarP(&f.verbose, "verbose", "v", false, "pass --verbose to git push")
+	fl.BoolVar(&f.noVerify, "no-verify", false, "pass --no-verify to git push (gitdrop push checks dates itself)")
+	fl.BoolVar(&f.forceIfIncludes, "force-if-includes", false, "pass --force-if-includes to git push")
+	fl.StringVar(&f.lease, "force-with-lease", "", "pass --force-with-lease[=<ref>[:<expect>]] to git push")
+	fl.Lookup("force-with-lease").NoOptDefVal = leaseBare
+	fl.StringArrayVarP(&f.pushOptions, "push-option", "o", nil, "pass a push option to the remote")
+	fl.BoolVarP(&f.force, "force", "f", false, "refused: use --force-with-lease")
+	fl.Lookup("force").Hidden = true
+	return cmd
+}
+
+// pushRepo pushes the selected lanes of one repository.
+func pushRepo(s *session, f pushFlags, args []string) error {
+	snap, _, err := s.sync()
+	if err != nil {
+		return err
+	}
+	var remote, branch string
+	if len(args) > 0 {
+		remote = args[0]
+	}
+	if len(args) > 1 {
+		branch = args[1]
+	}
+	var lanes []queue.Lane
+	switch {
+	case f.all:
+		if branch != "" {
+			return UsageError("--all pushes every branch; do not name one")
+		}
+		for _, l := range snap.Lanes {
+			if len(l.Commits) > 0 {
+				lanes = append(lanes, l)
+			}
+		}
+	default:
+		if branch == "" {
+			if s.repo.Branch == "" {
+				return WithHint(UnsupportedError("HEAD is detached, so there is no branch to push"), "name one: gitdrop push <remote> <branch>")
+			}
+			branch = s.repo.Branch
+		}
+		l, ok := snap.Lane(branch)
+		if !ok {
+			return UsageError(fmt.Sprintf("no local branch %q", branch))
+		}
+		lanes = append(lanes, l)
+	}
+	failed := 0
+	for _, l := range lanes {
+		if code, err := pushLane(s, l, remote, f); err != nil || code != 0 {
+			if err != nil {
+				report(err, nil, s.opts.Err)
+			}
+			failed++
+		}
+	}
+	if _, _, err := s.sync(); err != nil {
+		return err
+	}
+	if failed > 0 {
+		return ExitStatus(1)
+	}
+	return nil
+}
+
+// pushLane pushes the ready part of one lane and reports what is left.
+func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error) {
+	out := s.opts.Out
+	dest := l.RemoteRef
+	if remote == "" {
+		remote = l.Remote
+	} else if remote != l.Remote || dest == "" {
+		dest = "refs/heads/" + l.Branch.Name
+	}
+	if remote == "" {
+		return 1, WithHint(UsageError(fmt.Sprintf("branch %s has no remote to push to", l.Branch.Name)),
+			"add one with `git remote add origin <url>`")
+	}
+	waiting := l.Waiting()
+	target, n := l.PushTarget()
+	if target == "" {
+		if len(waiting) == 0 {
+			fmt.Fprintf(out, "%s: nothing to push\n", l.Branch.Name)
+		} else {
+			fmt.Fprintf(out, "%s: nothing ready yet; %s, next at %s\n", l.Branch.Name, plural(len(waiting), "commit waits", "commits wait"), fmtTime(l.NextAt()))
+		}
+		return 0, nil
+	}
+	args := append(append([]string{"push"}, f.gitArgs()...), remote, target+":"+dest)
+	code, err := s.rawRun(nil, args...)
+	if err != nil || code != 0 {
+		return code, err
+	}
+	if f.setUpstream && l.Branch.TrackingRef == "" && !f.dryRun {
+		_, err := s.opts.Git.Run(s.ctx, s.repo.Root, "branch", "--set-upstream-to="+remote+"/"+trimHeads(dest), l.Branch.Name)
+		if err != nil {
+			fmt.Fprintf(s.opts.Err, "gitdrop: pushed, but could not set the upstream of %s: %v\n", l.Branch.Name, err)
+		}
+	}
+	verb := "pushed"
+	if f.dryRun {
+		verb = "would push"
+	}
+	msg := fmt.Sprintf("%s: %s %s to %s/%s", l.Branch.Name, verb, plural(n, "commit", "commits"), remote, trimHeads(dest))
+	if len(waiting) > 0 {
+		msg += fmt.Sprintf("; %s, next at %s", plural(len(waiting), "commit waits", "commits wait"), fmtTime(l.NextAt()))
+	}
+	fmt.Fprintln(out, msg)
+	return 0, nil
+}
+
+// pushAllDue pushes every lane of every registered repository.
+func pushAllDue(opts Options, f pushFlags) error {
+	paths, err := pathsFor(opts)
+	if err != nil {
+		return err
+	}
+	var reg state.Registry
+	if err := state.WithLock(context.Background(), paths.StateDir, func(st *state.Store) error {
+		var err error
+		reg, err = st.LoadRegistry()
+		return err
+	}); err != nil {
+		return StateError("cannot read the registry", err)
+	}
+	failed := 0
+	for _, repo := range reg.Repositories {
+		o := opts
+		o.Dir = repo.Root
+		fmt.Fprintf(opts.Out, "== %s\n", repo.Root)
+		s, err := openSession(o)
+		if err != nil {
+			report(err, nil, opts.Err)
+			failed++
+			continue
+		}
+		f := f
+		f.all = true
+		if err := pushRepo(s, f, nil); err != nil {
+			report(err, nil, opts.Err)
+			failed++
+		}
+	}
+	if failed > 0 {
+		return ExitStatus(1)
+	}
+	return nil
+}
+
+func newPrePushCommand(opts Options) *cobra.Command {
+	return &cobra.Command{
+		Use:    "__pre-push <remote> [<url>]",
+		Short:  "Pre-push hook: refuse commits scheduled for later",
+		Hidden: true,
+		Args:   usageArgs(cobra.RangeArgs(1, 2)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return prePush(opts, args[0], cmd.InOrStdin())
+		},
+	}
+}
+
+const zeroOID = "0000000000000000000000000000000000000000"
+
+// prePush reads git's pre-push input ("<local ref> <local oid> <remote ref>
+// <remote oid>" per line) and fails if any commit that would be sent is
+// dated later than now. It checks every pushed ref (branches, tags, mirror
+// pushes) and the full range each would send, not just the tips.
+func prePush(opts Options, remote string, in io.Reader) error {
+	ctx := context.Background()
+	dir, err := opts.dir()
+	if err != nil {
+		return err
+	}
+	now := opts.now()
+	remotes, err := git.Remotes(ctx, opts.Git, dir)
+	if err != nil {
+		return GitError("cannot list remotes", err)
+	}
+	known := false
+	for _, r := range remotes {
+		known = known || r == remote
+	}
+	seen := map[string]bool{}
+	var late []git.Commit
+	sc := bufio.NewScanner(in)
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) != 4 || strings.Trim(f[1], "0") == "" {
+			continue // malformed, or a deletion: nothing is sent
+		}
+		args := []string{f[1], "--not"}
+		if known {
+			args = append(args, "--remotes="+remote)
+		} else {
+			args = append(args, "--remotes") // pushing to a URL: assume nothing is there
+		}
+		if strings.Trim(f[3], "0") != "" {
+			if _, err := opts.Git.Run(ctx, dir, "cat-file", "-e", f[3]+"^{commit}"); err == nil {
+				args = append(args, f[3])
+			}
+		}
+		commits, err := git.Log(ctx, opts.Git, dir, args...)
+		if err != nil {
+			return GitError("cannot list the commits being pushed", err)
+		}
+		for _, c := range commits {
+			if c.Latest().After(now) && !seen[c.ID] {
+				seen[c.ID] = true
+				late = append(late, c)
+			}
+		}
+	}
+	if len(late) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "refusing to push %s scheduled for later:", plural(len(late), "commit", "commits"))
+	earliest := late[0].Latest()
+	for _, c := range late {
+		fmt.Fprintf(&b, "\n  %s  %-22s %s", short(c.ID), fmtTime(c.Latest()), c.Subject)
+		if c.Latest().Before(earliest) {
+			earliest = c.Latest()
+		}
+	}
+	return WithHint(SafetyError(b.String()),
+		fmt.Sprintf("`gitdrop push` sends only what is due; the earliest of these is due at %s", fmtTime(earliest)))
+}

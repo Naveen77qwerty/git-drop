@@ -1,0 +1,29 @@
+# gitdrop queue --json is the machine-readable queue, for editors and scripts.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+edit a.txt 1
+exec gitdrop commit --date 2026-12-23 -qam tomorrow
+exec gitdrop queue --json
+stdout '"today": \{'
+stdout '"date": "2026-12-22"'
+stdout '"count": 0'
+stdout '"limit": 20'
+stdout '"branch": "main"'
+stdout '"remote": "origin"'
+stdout '"upstream": "refs/remotes/origin/main"'
+stdout '"ready": 0'
+stdout '"next_at": "2026-12-23T00:00:00Z"'
+stdout '"seq": 1'
+stdout '"subject": "tomorrow"'
+stdout '"scheduled_at": "2026-12-23T00:00:00Z"'
+stdout '"status": "waiting"'
+stdout '"kind": "commit"'
+stdout '"reservations": \[\]'

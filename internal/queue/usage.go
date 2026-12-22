@@ -34,8 +34,9 @@ func Exempt(subject string) bool {
 // remote-tracking ref or HEAD (once per key, so a commit and its rewritten
 // copies count once), plus reservations in flight. Exempt and forced commits
 // occupy their second but do not count. includeHead is false for a
-// repository with no commits yet.
-func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now time.Time, includeHead bool) ([]schedule.LedgerItem, error) {
+// repository with no commits yet. Commits with an excluded key are left out
+// (the commit an amend is about to replace).
+func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now time.Time, includeHead bool, exclude ...state.Key) ([]schedule.LedgerItem, error) {
 	since := now.UTC().Truncate(24 * time.Hour).Add(-usageWindow)
 	args := []string{"--no-merges", "--since=" + since.Format(time.RFC3339), "--branches", "--remotes"}
 	if includeHead {
@@ -52,6 +53,9 @@ func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now ti
 		}
 	}
 	seen := map[state.Key]bool{}
+	for _, k := range exclude {
+		seen[k] = true
+	}
 	var items []schedule.LedgerItem
 	for _, c := range commits {
 		if !strings.EqualFold(c.MappedEmail, email) {

@@ -1,0 +1,60 @@
+# gitdrop setup installs a pre-push hook, so even plain `git push` cannot send
+# a commit before its time. gitdrop push only sends what is due, so it passes.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+exec gitdrop setup
+stdout 'pre-push'
+exists .git/hooks/pre-push
+grep 'gitdrop-managed pre-push hook' .git/hooks/pre-push
+
+edit a.txt 1
+exec gitdrop commit -qam now
+edit a.txt 2
+exec gitdrop commit --date 2026-12-24 -qam later
+
+# Plain git push would send both: refused, and the remote is unchanged.
+! exec git push -q origin main
+stderr 'refusing to push 1 commit scheduled for later:'
+stderr '^  [0-9a-f]{7}  2026-12-24 00:00 UTC +later$'
+exec git --git-dir=$WORK/remote.git log --format=%s main
+stdout '^base$'
+
+# A tag on the future commit is caught too.
+exec git tag v1
+! exec git push -q origin v1
+stderr 'refusing to push'
+
+# gitdrop push sends only the due commit, through the same hook.
+exec gitdrop push
+stdout 'main: pushed 1 commit to origin/main; 1 commit waits, next at 2026-12-24 00:00 UTC'
+
+# Once due, plain git push works.
+env GITDROP_NOW=2026-12-24T00:00:00Z
+exec git push -q origin main
+exec git --git-dir=$WORK/remote.git log --format=%s main
+stdout '^later$'
+
+# The hook belongs to gitdrop; setup again is harmless, and a foreign hook is
+# never overwritten.
+exec gitdrop setup
+cd ..
+exec git init -q other
+cd other
+mkdir .git/hooks
+cp $WORK/foreign-hook .git/hooks/pre-push
+! exec gitdrop setup
+stderr 'pre-push'
+grep 'not gitdrop' .git/hooks/pre-push
+
+-- foreign-hook --
+#!/bin/sh
+# not gitdrop
+exit 0

@@ -1,0 +1,38 @@
+# While today has room, gitdrop commit keeps the current time. Each commit is
+# dated after the commit it builds on, so a branch's commits stay in order.
+# (The clock is fixed at 2026-12-22 10:00 UTC by GITDROP_NOW.)
+
+exec git init -q repo
+cd repo
+edit a.txt one
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+edit a.txt two
+exec gitdrop commit -qam 'first change'
+stderr '^gitdrop: #1 queued for 2026-12-22 10:00 UTC \(1 of 20 on 2026-12-22\)$'
+
+# Same second on the clock, so the next commit goes one second later.
+edit a.txt three
+exec gitdrop commit -qam 'second change'
+stderr '^gitdrop: #2 queued for 2026-12-22 10:00:01 UTC \(after the commit it builds on; 2 of 20 on 2026-12-22\)$'
+
+# Author and committer dates are both the scheduled time.
+exec git log --format='%s|%ad|%cd' --date=iso-strict
+cmp stdout $WORK/log.golden
+
+# No remote yet: both commits wait in main's queue, ready but with nowhere to go.
+exec gitdrop queue
+cmp stdout $WORK/queue.golden
+
+-- log.golden --
+second change|2026-12-22T10:00:01Z|2026-12-22T10:00:01Z
+first change|2026-12-22T10:00:00Z|2026-12-22T10:00:00Z
+base|2026-12-01T09:00:00Z|2026-12-01T09:00:00Z
+-- queue.golden --
+Today 2026-12-22 (UTC): 2 of 20 counted, 18 left
+
+main -> no remote: 3 commits, 2 ready to push
+    -   faba226  2026-12-01 09:00 UTC    ready    -           base
+  #1    e2d3426  2026-12-22 10:00 UTC    ready    commit      first change
+  #2    9514df1  2026-12-22 10:00:01 UTC waiting  commit      second change

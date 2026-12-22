@@ -140,6 +140,21 @@ func rejectUnknownCommand(cmd *cobra.Command, args []string) error {
 
 func flagError(_ *cobra.Command, err error) error { return UsageError(err.Error()) }
 
+// exitStatus carries a child process's exit status out of a command whose
+// failure Git has already reported on the user's streams.
+type exitStatus struct{ code int }
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+
+// ExitStatus makes a command exit with code without printing anything more.
+// A zero code is success.
+func ExitStatus(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return exitStatus{code}
+}
+
 // Execute runs root and returns the process exit status. It is the only place
 // that prints a command error, so a failure appears exactly once. Only usage
 // errors also print the command's usage text.
@@ -154,6 +169,10 @@ func Execute(root *cobra.Command, errOut io.Writer) int {
 // report prints err (and, for usage errors, cmd's usage) and returns the exit
 // status for its kind.
 func report(err error, cmd *cobra.Command, errOut io.Writer) int {
+	var status exitStatus
+	if errors.As(err, &status) {
+		return status.code
+	}
 	kind := KindOf(err)
 	fmt.Fprintf(errOut, "gitdrop: %v\n", err)
 	if hint := hintOf(err); hint != "" {

@@ -1,0 +1,69 @@
+# gitdrop push drains each branch first-in, first-out: it sends the longest run
+# of due commits from the oldest and holds back everything from the first
+# commit scheduled for later. Nothing is rewritten; the remote just gets less.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+exec gitdrop limit 1
+edit a.txt 1
+exec gitdrop commit -qam today
+edit a.txt 2
+exec gitdrop commit -qam tomorrow
+stderr 'queued for 2026-12-23 00:00 UTC'
+edit a.txt 3
+exec gitdrop commit -qam 'day after'
+stderr 'queued for 2026-12-24 00:00 UTC'
+
+exec gitdrop queue
+cmp stdout $WORK/queue-before.golden
+
+# 22 Dec: only "today" is due.
+exec gitdrop push
+stdout '^main: pushed 1 commit to origin/main; 2 commits wait, next at 2026-12-23 00:00 UTC$'
+exec git log --format=%s origin/main
+cmp stdout $WORK/remote-1.golden
+exec git --git-dir=$WORK/remote.git log --format=%s main
+cmp stdout $WORK/remote-1.golden
+
+# Pushing again changes nothing.
+exec gitdrop push
+stdout '^main: nothing ready yet; 2 commits wait, next at 2026-12-23 00:00 UTC$'
+
+# 23 Dec 08:00: "tomorrow" is due.
+env GITDROP_NOW=2026-12-23T08:00:00Z
+exec gitdrop push
+stdout '^main: pushed 1 commit to origin/main; 1 commit waits, next at 2026-12-24 00:00 UTC$'
+
+# 24 Dec: the rest.
+env GITDROP_NOW=2026-12-24T00:00:00Z
+exec gitdrop push
+stdout '^main: pushed 1 commit to origin/main$'
+exec git --git-dir=$WORK/remote.git log --format=%s main
+cmp stdout $WORK/remote-all.golden
+exec gitdrop push
+stdout '^main: nothing to push$'
+exec gitdrop queue
+stdout 'Nothing outgoing'
+
+-- queue-before.golden --
+Today 2026-12-22 (UTC): 1 of 1 counted, 0 left
+
+main -> origin/main: 3 commits, 1 ready to push
+  #1    5136756  2026-12-22 10:00 UTC    ready    commit      today
+  #2    05a3fb0  2026-12-23 00:00 UTC    waiting  commit      tomorrow
+  #3    b97108c  2026-12-24 00:00 UTC    waiting  commit      day after
+-- remote-1.golden --
+today
+base
+-- remote-all.golden --
+day after
+tomorrow
+today
+base

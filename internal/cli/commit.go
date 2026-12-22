@@ -1,0 +1,459 @@
+package cli
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/Naveen77qwerty/git-drop/internal/gitargs"
+	"github.com/Naveen77qwerty/git-drop/internal/queue"
+	"github.com/Naveen77qwerty/git-drop/internal/schedule"
+	"github.com/Naveen77qwerty/git-drop/internal/state"
+	"github.com/spf13/cobra"
+)
+
+func newCommitCommand(opts Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "commit [--date YYYY-MM-DD [--at HH:MM]] [git commit options]",
+		Short: "Commit with a time from the daily schedule",
+		Long: `Run git commit with author and committer dates from the schedule.
+
+While today (UTC) is under the repository's daily limit the commit keeps the
+current time. When today is full you are asked for a date and time; the
+default is the next day with room, at the first free hourly slot from 00:00.
+Without a terminal the default is used. A commit is never dated before the
+commit it builds on, so each branch stays in first-in, first-out order.
+
+  --date YYYY-MM-DD   schedule on this UTC day (refused if that day is full)
+  --at HH:MM[:SS]     with --date: at exactly this UTC time
+
+Every git commit option works. --amend keeps the commit's author date (so the
+count does not change); with --date it moves the commit. --fixup and --squash
+commits keep the real time and never count. -C/-c reuse a message but take the
+scheduled dates. Git's own --date and --reset-author are refused.`,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runCommit(cmd, opts, args, false)
+		},
+	}
+}
+
+func newForceCommand(opts Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "force [git commit options]",
+		Short: "Commit now even if today's limit is reached (recorded as forced)",
+		Long: `Like gitdrop commit, but the daily limit is not checked: the commit keeps the
+current time (or the --date/--at you give). It is marked forced in the queue
+and never counts toward any day's limit, even after an amend or rebase.`,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runCommit(cmd, opts, args, true)
+		},
+	}
+}
+
+// errPrompt stops a locked section so the user can be asked a question
+// without holding the state lock.
+var errPrompt = errors.New("prompt")
+
+func runCommit(cmd *cobra.Command, opts Options, args []string, force bool) error {
+	p, err := gitargs.ParseCommit(args)
+	if err != nil {
+		return UsageError(err.Error())
+	}
+	if p.Help {
+		return cmd.Help()
+	}
+	if p.DryRun {
+		dir, err := opts.dir()
+		if err != nil {
+			return err
+		}
+		code, err := opts.Git.RunInteractive(cmd.Context(), dir, gitIO(opts), nil, append([]string{"commit"}, p.GitArgs...)...)
+		if err != nil {
+			return GitError("cannot run git", err)
+		}
+		return ExitStatus(code)
+	}
+	if p.ResetAuthor {
+		return WithHint(UnsupportedError("--reset-author is not supported: gitdrop sets the author date itself"),
+			"to move a commit to another time, use gitdrop commit --amend --date YYYY-MM-DD [--at HH:MM]")
+	}
+	s, err := openSession(opts)
+	if err != nil {
+		return err
+	}
+	if err := commitState(s.repo, p); err != nil {
+		return err
+	}
+
+	switch {
+	case p.Amend && p.Date == nil:
+		return amendInPlace(s, p)
+	case s.repo.Merging:
+		return concludeMerge(s, p)
+	}
+
+	kind, reason := state.KindCommit, ""
+	switch {
+	case force:
+		kind = state.KindForce
+	case p.Fixup:
+		kind = state.KindFixup
+	}
+	req := schedule.CommitRequest{RepositoryID: s.id, Now: s.now, Date: p.Date, At: p.At, Force: force || p.Fixup}
+	var exclude []state.Key
+	if p.Amend {
+		// Moving HEAD to another time: it replaces HEAD, so it builds on
+		// HEAD's parent and HEAD itself must not count against the new day.
+		req.NotBefore = s.floorAfter("HEAD^")
+		if c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, "HEAD"); err == nil {
+			exclude = append(exclude, queue.KeyOf(c))
+		}
+		reason = "moved with --amend"
+	} else {
+		req.NotBefore = s.floorAfter("HEAD")
+	}
+	return scheduledCommit(s, scheduled{
+		req: req, kind: kind, forced: force, reason: reason, exclude: exclude, replaces: p.Amend,
+		build: func(slot time.Time) ([]string, []string) {
+			d := git.FormatDate(slot)
+			return append([]string{"commit", "--date=" + d}, p.GitArgs...), []string{"GIT_AUTHOR_DATE=" + d, "GIT_COMMITTER_DATE=" + d}
+		},
+	})
+}
+
+// commitState refuses repository states in which gitdrop cannot schedule a
+// commit, naming the Git command that finishes the operation.
+func commitState(repo git.Repository, p gitargs.Commit) error {
+	switch {
+	case repo.Shallow:
+		return WithHint(UnsupportedError("this is a shallow clone, so today's commits cannot be counted reliably"), "run `git fetch --unshallow` first")
+	case repo.CherryPicking || repo.Reverting || (repo.Sequencer && !repo.Merging):
+		return WithHint(UnsupportedError("a cherry-pick or revert is in progress"),
+			"finish it with `gitdrop cherry-pick --continue` or `gitdrop revert --continue` (or commit with plain Git: `gitdrop git commit`)")
+	case repo.Rebasing && !p.Amend && !p.Fixup:
+		return WithHint(UnsupportedError("a rebase is in progress; only --amend, --fixup and --squash are scheduled during a rebase"),
+			"finish the rebase with `gitdrop rebase --continue`, or commit with plain Git: `gitdrop git commit`")
+	case repo.Detached && !repo.Rebasing:
+		return WithHint(UnsupportedError("HEAD is detached, so the commit would not be on any branch's queue"),
+			"switch to a branch first (`git switch <branch>`), or commit with plain Git: `gitdrop git commit`")
+	}
+	return nil
+}
+
+// scheduled describes one commit-creating Git run that takes a slot.
+type scheduled struct {
+	req      schedule.CommitRequest
+	kind     state.EntryKind
+	forced   bool
+	reason   string // overrides the allocation reason in the queue
+	exclude  []state.Key
+	replaces bool // the new commit replaces HEAD (amend)
+	pr       int
+	// build returns the Git arguments and extra environment for a slot.
+	build func(slot time.Time) (args, env []string)
+}
+
+// scheduledCommit reserves a slot, runs Git, and records the resulting commit
+// in the queue. The reservation is released (and the slot freed) if Git does
+// not create a commit. Git's exit status is returned.
+func scheduledCommit(s *session, sc scheduled) error {
+	email, err := s.email()
+	if err != nil {
+		return err
+	}
+	oldHead := s.head()
+	var seq int64
+	var alloc schedule.Allocation
+	prompted := false
+	for {
+		var allocErr error
+		err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+			items, err := s.usage(*q, sc.exclude...)
+			if err != nil {
+				return err
+			}
+			a, err := schedule.Allocate(sc.req, items, s.policy())
+			if err != nil {
+				allocErr = err
+				return errPrompt
+			}
+			alloc = a
+			if a.Reason == schedule.ReasonOverflow && sc.req.Date == nil && !prompted && s.opts.Interactive() {
+				return errPrompt
+			}
+			reason := string(a.Reason)
+			if sc.reason != "" {
+				reason = sc.reason
+			}
+			e := q.Append(state.Entry{
+				Kind: sc.kind, State: state.EntryReserved, Branch: s.repo.Branch,
+				Key:         state.Key{Email: strings.ToLower(email), AuthorUnix: a.ScheduledAt.Unix()},
+				ScheduledAt: a.ScheduledAt, Reason: reason, Forced: sc.forced, PR: sc.pr,
+				PID: os.Getpid(), CreatedAt: s.now, UpdatedAt: s.now,
+			})
+			seq = e.Seq
+			return nil
+		})
+		switch {
+		case err == nil:
+		case errors.Is(err, errPrompt) && allocErr != nil && prompted:
+			fmt.Fprintf(s.opts.Err, "gitdrop: %v\n", allocErr)
+			if err := s.askDate(&sc.req, alloc); err != nil {
+				return err
+			}
+			continue
+		case errors.Is(err, errPrompt) && allocErr != nil:
+			return scheduleError(allocErr)
+		case errors.Is(err, errPrompt):
+			prompted = true
+			if err := s.askDate(&sc.req, alloc); err != nil {
+				return err
+			}
+			continue
+		default:
+			return err
+		}
+		break
+	}
+
+	args, env := sc.build(alloc.ScheduledAt)
+	code, runErr := s.rawRun(env, args...)
+
+	var final state.Entry
+	err = s.locked(func(st *state.Store) error {
+		q, err := st.LoadQueue(s.id)
+		if err != nil {
+			return err
+		}
+		i := findSeq(q, seq)
+		if i >= 0 {
+			newHead := s.head()
+			e := &q.Entries[i]
+			if runErr == nil && code == 0 && newHead != "" && newHead != oldHead {
+				c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead)
+				if err != nil {
+					return err
+				}
+				e.State, e.PID, e.CommitID, e.Key = state.EntryQueued, 0, c.ID, queue.KeyOf(c)
+				e.ScheduledAt, e.UpdatedAt = c.Latest().UTC(), s.now
+				if sc.replaces {
+					supersede(&q, oldHead, s.now)
+				}
+			} else {
+				e.State, e.PID, e.UpdatedAt = state.EntryCanceled, 0, s.now
+			}
+			final = *e
+		}
+		if _, err := queue.Sync(s.ctx, s.queueRepo(), &q, s.now); err != nil {
+			return GitError("cannot read the repository's commits", err)
+		}
+		return st.SaveQueue(s.id, q)
+	})
+	if runErr != nil {
+		return runErr
+	}
+	if err != nil {
+		return err
+	}
+	if final.State == state.EntryQueued {
+		fmt.Fprintf(s.opts.Err, "gitdrop: #%d queued for %s (%s)\n", final.Seq, fmtTime(final.ScheduledAt), describe(alloc, sc))
+	}
+	return ExitStatus(code)
+}
+
+// supersede drops the queue entry of a commit an amend replaced.
+func supersede(q *state.Queue, commit string, now time.Time) {
+	for i := range q.Entries {
+		if e := &q.Entries[i]; e.State == state.EntryQueued && e.CommitID == commit {
+			e.State, e.UpdatedAt = state.EntryDropped, now
+		}
+	}
+}
+
+func findSeq(q state.Queue, seq int64) int {
+	for i, e := range q.Entries {
+		if e.Seq == seq {
+			return i
+		}
+	}
+	return -1
+}
+
+func describe(a schedule.Allocation, sc scheduled) string {
+	u := a.Usage
+	day := u.Date.Format("2006-01-02")
+	switch {
+	case sc.kind == state.KindFixup:
+		return "fixup: does not count"
+	case sc.forced && a.Bypassed:
+		return fmt.Sprintf("forced past the limit: %s already had %d of %d", day, u.Count, u.Limit)
+	case sc.forced:
+		return "forced: does not count"
+	case a.Reason == schedule.ReasonOverflow:
+		full := "today is full"
+		if first := later(sc.req.Now, sc.req.NotBefore); !sameDay(first, sc.req.Now) {
+			full = first.UTC().Format("2006-01-02") + " is full"
+		}
+		return fmt.Sprintf("%s; %d of %d on %s", full, u.Count, u.Limit, day)
+	case a.Reason == schedule.ReasonAfterParent:
+		return fmt.Sprintf("after the commit it builds on; %d of %d on %s", u.Count, u.Limit, day)
+	default:
+		return fmt.Sprintf("%d of %d on %s", u.Count, u.Limit, day)
+	}
+}
+
+// scheduleError turns a scheduler refusal into a classified error.
+func scheduleError(err error) error {
+	var full *schedule.DayFullError
+	switch {
+	case errors.As(err, &full):
+		return WithHint(SafetyError(err.Error()), "pick another date, or use `gitdrop force` to go over the limit")
+	case errors.Is(err, schedule.ErrPast), errors.Is(err, schedule.ErrBeforeParent), errors.Is(err, schedule.ErrNoSlot):
+		return UnsupportedError(err.Error())
+	default:
+		return StateError("cannot schedule the commit", err)
+	}
+}
+
+// askDate asks when to schedule a commit whose day is full. Enter accepts
+// the proposed slot, a date (and optional time) picks another, q cancels.
+func (s *session) askDate(req *schedule.CommitRequest, proposed schedule.Allocation) error {
+	if !proposed.ScheduledAt.IsZero() && req.Date == nil {
+		limit := plural(proposed.Usage.Limit, "commit", "commits")
+		if first := later(s.now, req.NotBefore); sameDay(first, s.now) {
+			fmt.Fprintf(s.opts.Err, "gitdrop: today (%s UTC) has reached its limit of %s.\n", s.now.Format("2006-01-02"), limit)
+		} else {
+			fmt.Fprintf(s.opts.Err, "gitdrop: %s (UTC), the day of the commit this builds on, has reached its limit of %s.\n", first.Format("2006-01-02"), limit)
+		}
+	}
+	if s.reader == nil {
+		s.reader = bufio.NewReader(s.opts.In)
+	}
+	for {
+		fmt.Fprintf(s.opts.Err, "Schedule for %s? [Enter = yes, YYYY-MM-DD [HH:MM] = another time, q = cancel]: ", fmtTime(proposed.ScheduledAt))
+		line, err := s.reader.ReadString('\n')
+		if err != nil && line == "" {
+			return WithHint(UsageError("no answer: commit canceled"), "give --date YYYY-MM-DD [--at HH:MM] to schedule without a prompt")
+		}
+		answer := strings.TrimSpace(line)
+		switch strings.ToLower(answer) {
+		case "":
+			d := proposed.ScheduledAt.UTC().Truncate(24 * time.Hour)
+			at := proposed.ScheduledAt.Sub(d)
+			req.Date, req.At = &d, &at
+			return nil
+		case "q", "n", "no", "quit", "cancel":
+			return errors.New("commit canceled")
+		}
+		fields := strings.Fields(answer)
+		if len(fields) > 2 {
+			fmt.Fprintln(s.opts.Err, "gitdrop: answer with YYYY-MM-DD, YYYY-MM-DD HH:MM, Enter or q")
+			continue
+		}
+		d, err := time.Parse("2006-01-02", fields[0])
+		if err != nil {
+			fmt.Fprintf(s.opts.Err, "gitdrop: %q is not a date (YYYY-MM-DD)\n", fields[0])
+			continue
+		}
+		var at *time.Duration
+		if len(fields) == 2 {
+			t, err := gitargs.ParseTimeOfDay(fields[1])
+			if err != nil {
+				fmt.Fprintf(s.opts.Err, "gitdrop: %v\n", err)
+				continue
+			}
+			at = &t
+		}
+		req.Date, req.At = &d, at
+		return nil
+	}
+}
+
+// amendInPlace runs git commit --amend keeping the author date, so the
+// commit stays on its day. The committer date becomes now, unless the commit
+// is scheduled for later than now (then it is kept), so a waiting commit stays
+// waiting.
+func amendInPlace(s *session, p gitargs.Commit) error {
+	if s.repo.HeadID == "" {
+		return UnsupportedError("there is no commit to amend yet")
+	}
+	old, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, "HEAD")
+	if err != nil {
+		return GitError("cannot read HEAD", err)
+	}
+	committer := later(old.CommitterDate.UTC(), s.now)
+	code, err := s.rawRun([]string{"GIT_COMMITTER_DATE=" + git.FormatDate(committer)}, append([]string{"commit"}, p.GitArgs...)...)
+	if err != nil {
+		return err
+	}
+	err = s.locked(func(st *state.Store) error {
+		q, err := st.LoadQueue(s.id)
+		if err != nil {
+			return err
+		}
+		if newHead := s.head(); code == 0 && newHead != old.ID {
+			c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead)
+			if err != nil {
+				return err
+			}
+			for i := range q.Entries {
+				if e := &q.Entries[i]; e.State == state.EntryQueued && e.CommitID == old.ID {
+					e.CommitID, e.Key, e.ScheduledAt, e.UpdatedAt = c.ID, queue.KeyOf(c), c.Latest().UTC(), s.now
+				}
+			}
+		}
+		if _, err := queue.Sync(s.ctx, s.queueRepo(), &q, s.now); err != nil {
+			return GitError("cannot read the repository's commits", err)
+		}
+		return st.SaveQueue(s.id, q)
+	})
+	if err != nil {
+		return err
+	}
+	return ExitStatus(code)
+}
+
+// concludeMerge finishes an in-progress merge. Merge commits never count; the
+// commit is dated no earlier than either side, so the branch stays in order.
+func concludeMerge(s *session, p gitargs.Commit) error {
+	when := later(s.now, s.floorAfter("HEAD", "MERGE_HEAD"))
+	return runRecorded(s, state.KindMerge, "merge concluded with gitdrop commit", 0, git.DateEnv(when), append([]string{"commit"}, p.GitArgs...)...)
+}
+
+// runRecorded runs a commit-creating Git command and labels the commits it
+// adds to the queue. It returns Git's exit status.
+func runRecorded(s *session, kind state.EntryKind, reason string, pr int, env []string, args ...string) error {
+	// Sync first, so commits made earlier with plain Git are adopted (and
+	// keep their own labels) before the run.
+	var since int64
+	if err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		since = q.NextSeq
+		return nil
+	}); err != nil {
+		return err
+	}
+	oldHead := s.head()
+	code, err := s.rawRun(env, args...)
+	if err != nil {
+		return err
+	}
+	newHead := s.head()
+	if err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		if newHead != "" && newHead != oldHead && s.repo.Branch != "" {
+			if err := s.claimNew(q, s.repo.Branch, oldHead, newHead, kind == state.KindMerge); err != nil {
+				return err
+			}
+		}
+		tagNew(q, since, kind, reason, pr)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return ExitStatus(code)
+}

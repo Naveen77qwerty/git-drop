@@ -1,0 +1,87 @@
+# Local pull requests: propose a branch, review it, and merge it the way a
+# hosting service does, without checking anything out. The merge commit is
+# dated after both sides and never counts.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'add feature file'
+edit f.txt 2
+exec gitdrop commit -qam 'polish feature'
+
+exec gitdrop pr create -t 'Add the feature' -m 'Adds f.txt.'
+stdout '^Created pull request #1: feature -> main \(2 commits\): Add the feature$'
+exec gitdrop pr list
+stdout '^#1 +open +feature -> main +\+2 -0 +Add the feature$'
+
+exec gitdrop pr view 1
+stdout '^#1 Add the feature$'
+stdout '^Adds f.txt.$'
+stdout '^2 commits ahead of main, 0 commits behind$'
+stdout '^Merges cleanly$'
+stdout 'add feature file'
+stdout 'polish feature'
+stdout 'f.txt'
+
+exec gitdrop pr comment 1 -m 'Looks good.'
+stdout 'Commented on pull request #1'
+exec gitdrop pr view 1
+stdout '^    Looks good.$'
+
+# Merge from the feature branch: main moves without being checked out.
+exec gitdrop pr merge 1
+stdout '^Merged pull request #1 into main as [0-9a-f]{7} \(merge\)$'
+exec git log -1 --format='%s|%ad|%cd' --date=iso-strict main
+stdout '^Merge pull request #1 from feature\|2026-12-22T10:00:02Z\|2026-12-22T10:00:02Z$'
+exec git log -1 --format=%b main
+stdout '^Add the feature$'
+exec git branch --show-current
+stdout '^feature$'
+
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 2 of 20 counted'
+stdout '#3 .* merge +Merge pull request #1 from feature'
+
+exec gitdrop pr list --state merged
+stdout '^#1 +merged +feature -> main'
+! exec gitdrop pr merge 1
+stderr 'pull request #1 is merged'
+
+# A second pull request, merged while its base is checked out: the working
+# tree follows, and --delete-branch removes the merged branch.
+exec git switch -q main
+exec git switch -qc docs
+edit d.txt docs
+exec git add d.txt
+exec gitdrop commit -qm 'add docs'
+exec git switch -q main
+! exists d.txt
+exec gitdrop pr create --head docs
+stdout '^Created pull request #2: docs -> main \(1 commit\): add docs$'
+exec gitdrop pr merge 2 --delete-branch
+stdout '^Merged pull request #2 into main'
+stdout '^Deleted branch docs$'
+exists d.txt
+exec git status --short
+! stdout .
+
+# main's own history (its first-parent chain) is the two merge commits, due at
+# 10:00:02 and 10:00:04. "add feature file" is due, but it is not pushed on its
+# own (main would show it without its merge): it is blocked behind merge #1.
+exec gitdrop queue
+stdout '#1 .* blocked +commit +add feature file'
+stdout '0 ready to push'
+exec gitdrop push
+stdout '^main: nothing ready yet; 5 commits wait, next at 2026-12-22 10:00:02 UTC$'
+env GITDROP_NOW=2026-12-22T10:00:05Z
+exec gitdrop push
+stdout '^main: pushed 5 commits to origin/main$'

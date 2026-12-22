@@ -1,0 +1,46 @@
+# gitdrop pull merging remote work dates the merge commit after the local
+# commits, so a commit waiting for tomorrow is not pushed early by the merge.
+# A rebasing pull keeps the local commits' scheduled times.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+# Someone else pushes a commit.
+cd $WORK
+exec git clone -q remote.git other
+cd other
+edit o.txt other
+exec git add o.txt
+gitat 2026-12-22T09:00:00Z commit -qm 'from elsewhere'
+exec git push -q origin main
+
+# Locally, a commit waits for tomorrow.
+cd $WORK/repo
+edit l.txt local
+exec git add l.txt
+exec gitdrop commit --date 2026-12-23 -qm 'local for tomorrow'
+
+exec gitdrop pull -q --no-rebase --no-edit
+exec git log -1 --format='%s|%ad|%cd' --date=iso-strict
+stdout '^Merge branch .main. of .*\|2026-12-23T00:00:01Z\|2026-12-23T00:00:01Z$'
+exec gitdrop push
+stdout '^main: nothing ready yet; 2 commits wait, next at 2026-12-23 00:00 UTC$'
+
+# Start over with a rebasing pull.
+exec git reset -q --hard HEAD^1
+cd $WORK/other
+edit o.txt more
+gitat 2026-12-22T09:30:00Z commit -qam 'more from elsewhere'
+exec git push -q origin main
+cd $WORK/repo
+exec gitdrop pull -q --rebase
+exec git log --format='%s|%ad|%cd' --date=iso-strict origin/main..main
+stdout '^local for tomorrow\|2026-12-23T00:00:00Z\|2026-12-22T10:00:00Z$'
+exec gitdrop queue
+stdout '#1 .* waiting +commit +local for tomorrow'

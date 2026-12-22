@@ -1,0 +1,53 @@
+# When today is full, a commit moves to the next day with room, at the first
+# free hourly slot from 00:00 UTC. Without a terminal there is no prompt: the
+# proposed time is used.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+exec gitdrop limit 2
+stdout 'limit.*2'
+
+edit a.txt 1
+exec gitdrop commit -qam one
+stderr '#1 queued for 2026-12-22 10:00 UTC \(1 of 2 on 2026-12-22\)'
+edit a.txt 2
+exec gitdrop commit -qam two
+stderr '#2 queued for 2026-12-22 10:00:01 UTC \(after the commit it builds on; 2 of 2 on 2026-12-22\)'
+
+# Today is full: tomorrow at 00:00.
+edit a.txt 3
+exec gitdrop commit -qam three
+stderr '#3 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 2 on 2026-12-23\)'
+
+# Tomorrow has one slot left; the next hourly slot after the commit it builds on.
+edit a.txt 4
+exec gitdrop commit -qam four
+stderr '#4 queued for 2026-12-23 01:00 UTC \(after the commit it builds on; 2 of 2 on 2026-12-23\)'
+
+edit a.txt 5
+exec gitdrop commit -qam five
+stderr '#5 queued for 2026-12-24 00:00 UTC \(2026-12-23 is full; 1 of 2 on 2026-12-24\)'
+
+exec git log --format='%s %ad' --date=iso-strict
+cmp stdout $WORK/log.golden
+
+# gitdrop plan shows where the next commits would go, without making them.
+exec gitdrop plan 3
+cmp stdout $WORK/plan.golden
+
+-- log.golden --
+five 2026-12-24T00:00:00Z
+four 2026-12-23T01:00:00Z
+three 2026-12-23T00:00:00Z
+two 2026-12-22T10:00:01Z
+one 2026-12-22T10:00:00Z
+base 2026-12-01T09:00:00Z
+-- plan.golden --
+Next 3 commits on main (limit 2 a day, UTC):
+   1. 2026-12-24 01:00 UTC    after the commit it builds on; 2 of 2 on 2026-12-24
+   2. 2026-12-25 00:00 UTC    2026-12-24 is full; 1 of 2 on 2026-12-25
+   3. 2026-12-25 01:00 UTC    after the commit it builds on; 2 of 2 on 2026-12-25

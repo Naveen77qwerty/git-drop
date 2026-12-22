@@ -1,0 +1,44 @@
+# Anything gitdrop does not handle itself goes to Git unchanged: same output,
+# same exit status. "gitdrop git ..." always runs plain Git.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec gitdrop add a.txt
+exec gitdrop status --short
+stdout '^A  a.txt$'
+
+# The escape hatch: a plain Git commit, not scheduled.
+exec gitdrop git commit -qm 'plain commit'
+! stderr 'queued'
+exec gitdrop log --format=%s
+stdout '^plain commit$'
+
+exec gitdrop switch -qc feature
+exec gitdrop branch --show-current
+stdout '^feature$'
+
+! exec gitdrop rev-parse --verify nope
+stderr 'fatal: Needed a single revision'
+! stderr gitdrop
+
+# A Git alias for a command gitdrop handles is refused, not run as plain Git.
+exec git config alias.ci 'commit -v'
+! exec gitdrop ci --allow-empty -m sneaky
+stderr '"ci" is a Git alias for "commit -v", which gitdrop handles itself'
+stderr 'hint: run `gitdrop commit -v` instead, or `gitdrop git ci` for plain Git'
+# Neither can autocorrect turn a typo into plain git commit.
+exec git config help.autocorrect immediate
+! exec gitdrop comit --allow-empty -m typo
+exec git log --format=%s
+! stdout 'sneaky|typo'
+
+# Git's global options cannot come before a gitdrop command.
+! exec gitdrop -C .. commit -m x
+stderr 'does not accept a global git option \(-C ..\)'
+
+exec gitdrop version
+stdout '^gitdrop test$'
+exec gitdrop --help
+stdout 'Making commits on a schedule:'
+stdout 'Use "gitdrop \[command\] --help"'

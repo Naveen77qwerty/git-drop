@@ -232,6 +232,7 @@ type PR struct {
 	MergedAt    *time.Time `json:"merged_at,omitempty"`
 	MergeMethod string     `json:"merge_method,omitempty"`
 	MergeCommit string     `json:"merge_commit,omitempty"` // base tip after the merge
+	BaseCommit  string     `json:"base_commit,omitempty"`  // base tip before the merge
 	HeadCommit  string     `json:"head_commit,omitempty"`  // head tip when merged or closed
 
 	Comments []Comment `json:"comments,omitempty"`

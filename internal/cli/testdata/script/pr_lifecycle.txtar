@@ -1,0 +1,62 @@
+# Creating, editing, closing and reopening local pull requests, and the
+# mistakes gitdrop catches.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+! exec gitdrop pr create
+stderr 'cannot tell which branch to merge into'
+exec git switch -qc empty
+! exec gitdrop pr create
+stderr 'empty has no commits that main does not already have'
+! exec gitdrop pr create --head nope
+stderr 'no local branch "nope"'
+
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'the only commit'
+exec gitdrop pr create
+stdout '^Created pull request #1: feature -> main \(1 commit\): the only commit$'
+! exec gitdrop pr create
+stderr 'pull request #1 already proposes feature -> main'
+
+exec gitdrop pr edit 1 -t 'Better title' -m 'Now with a description.'
+exec gitdrop pr view 1
+stdout '^#1 Better title$'
+stdout '^Now with a description.$'
+! exec gitdrop pr edit 1
+stderr 'nothing to change'
+
+exec gitdrop pr diff 1 --stat
+stdout 'f.txt'
+exec gitdrop pr diff --name-only 1
+stdout '^f.txt$'
+
+exec gitdrop pr close 1
+stdout '^Closed pull request #1$'
+exec gitdrop pr list
+stdout '^No open pull requests$'
+exec gitdrop pr list --state all
+stdout '^#1 +closed +feature -> main'
+! exec gitdrop pr merge 1
+stderr 'pull request #1 is closed'
+! exec gitdrop pr close 1
+stderr 'pull request #1 is closed, not open'
+
+exec gitdrop pr reopen 1
+stdout '^Reopened pull request #1$'
+exec git switch -q main
+exec gitdrop pr checkout 1
+exec git branch --show-current
+stdout '^feature$'
+
+! exec gitdrop pr view 9
+stderr 'there is no pull request #9'
+! exec gitdrop pr view x
+stderr 'not a pull request number: "x"'
+! exec gitdrop pr list --state weird
+stderr '--state must be open, merged, closed or all'

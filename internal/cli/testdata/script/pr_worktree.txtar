@@ -1,0 +1,35 @@
+# When a pull request's base is checked out in another working tree, merging
+# fast-forwards that working tree, so its files follow the branch.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -qc feature
+edit f.txt feature
+exec git add f.txt
+exec gitdrop commit -qm 'add f'
+exec git worktree add -q ../wt main
+
+exec gitdrop pr create
+exec gitdrop pr merge 1
+stdout 'Merged pull request #1 into main'
+exists ../wt/f.txt
+cd ../wt
+exec git status --short
+! stdout .
+exec git log -1 --format=%s
+stdout '^Merge pull request #1 from feature$'
+
+# Local changes there that the merge would overwrite stop it; nothing moves.
+cd ../repo
+edit f.txt more
+exec gitdrop commit -qam 'change f again'
+exec gitdrop pr create
+edit ../wt/f.txt 'uncommitted edit in the other working tree'
+! exec gitdrop pr merge 2
+stderr 'cannot update main in .*/wt'
+stderr 'hint: commit or stash the local changes there'
+exec gitdrop pr list
+stdout '^#2 +open'
