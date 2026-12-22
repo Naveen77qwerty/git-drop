@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Use the `executing-plans` skill to implement this plan task by task. Treat each checkbox as a separately verifiable step. Do not start the next milestone while the current milestone's checks fail.
 
-**Goal:** Build a Linux-first, local-first Go CLI that schedules supported Git commits against a configurable daily limit and prevents pushes from sending commits before their scheduled UTC time.
+**Goal:** Build a Linux-first, local-first Go CLI that schedules supported Git commits against a configurable daily limit and prevents pushes from sending commits before their scheduled time.
 
 **Architecture:** `gitdrop` is both a direct CLI and Git's `gitdrop` subcommand. It invokes the native Git executable with argument arrays, never edits Git objects or refs behind Git's back, and stores configuration, reservations, ledger entries, and recovery records as versioned JSON in per-user state. `gitdrop commit` runs the real `git commit` with its final author and committer dates already set, so nothing is rewritten afterwards; a managed `pre-push` hook is a small dispatcher into the executable that guards plain `git push`. The CLI packages own validation, scheduling, and safety decisions. Pure scheduling and push-selection logic is separated from Git and filesystem effects so it can be tested deterministically.
 
@@ -16,20 +16,20 @@ These choices make the existing README implementable. Revisit them explicitly if
 
 - Naming (decided): the executable and command are `gitdrop` (it is not a Git subcommand, so there is no `git drop`). The repository is `git-drop` and the Go module is `github.com/Naveen77qwerty/git-drop`. The earlier `git-drip` spelling is retired. Environment overrides are `GITDROP_CONFIG` and `GITDROP_STATE`; default directories are `$XDG_CONFIG_HOME/gitdrop` and `$XDG_STATE_HOME/gitdrop`.
 - Caps are configurable at every level (decided): a global default `daily_limit` applies to each registered repository, and a repository may override it. Every repository starts at 20 and changes only by its own override. There is no cross-repository total. A single global state lock still serializes reservations across repositories.
-- **Dates (decided):** `gitdrop commit` runs the real `git commit` with `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` both set to the allocated UTC time, so the commit is created already carrying its final dates. Nothing is amended or rewritten afterwards and commit IDs never change. To GitHub (or any remote) it is simply a commit made at that time, so which of the two dates a site displays no longer matters. Commits made with plain `git commit` are untouched and are picked up ("refreshed") into the ledger the next time gitdrop runs.
-- **Counting (decided): derived from the repository.** A UTC day's usage is the number of non-merge commits by the current user (matched on author email) whose author date falls on that day, found with `git log --branches --remotes`, minus commits exempt from the cap (`fixup!`/`squash!`/`amend!` subjects, and commits the ledger marks as forced), plus reservations still in progress. Because the repository is the source of truth, `--amend`, `reset`, `rebase`, autosquash and plain `git commit` all keep the count right with no bookkeeping, and plain-git commits are counted whenever a gitdrop command next runs. A day is `00:00:00` through `23:59:59.999999999` UTC. The ledger keeps what Git cannot: reservations, the force marks, and an audit trail.
-- **Allocation rule (decided):** while today (UTC) is under its limit a commit keeps its real time and needs no explicit dates. When today is full the commit goes to the next UTC day with capacity (tomorrow, else the day after, and so on, up to 3650 days) at the first free spread-out slot: 00:00 UTC, then one hour apart. If the limit would not fit at one-hour spacing (limit above 24) the spacing shrinks to `24h/limit` so the cap is never exceeded.
+- **Dates (decided):** `gitdrop commit` runs the real `git commit` with `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` both set to the allocated time, written with the configured timezone's offset, so the commit is created already carrying its final dates. Dates are always passed explicitly, even for a commit that keeps the real time, so every gitdrop commit's author second is known and unique within the repository (the allocator never hands out the same second twice) and serves as its fingerprint (see "Collision resolutions"). Nothing is amended or rewritten afterwards and commit IDs never change. To GitHub (or any remote) it is simply a commit made at that time, so which of the two dates a site displays no longer matters. Commits made with plain `git commit` are untouched and are picked up ("refreshed") into the ledger the next time gitdrop runs.
+- **Counting (decided): derived from the repository.** A day's usage is the number of distinct non-merge commits by the current user (matched on mailmap-aware author email, `%aE`) whose author date falls on that day *in the offset the commit itself carries* (GitHub's rule), deduplicated by the key (author email, author timestamp, subject) so a commit and its copies from amend, rebase or cherry-pick count once, found with `git log --branches --remotes HEAD` over a window starting two days before local midnight, minus commits exempt from the cap (`fixup!`/`squash!`/`amend!` subjects, and commits the ledger marks as forced), plus reservations still in progress. Because the repository is the source of truth, `--amend`, `reset`, `rebase`, autosquash and plain `git commit` all keep the count right with no bookkeeping, and plain-git commits are counted whenever a gitdrop command next runs. A day is `00:00:00` through `23:59:59.999999999` UTC. The ledger keeps what Git cannot: reservations, the force marks, and an audit trail.
+- **Allocation rule (decided):** while today (in the configured timezone) is under its limit a commit keeps its real time and needs no explicit dates. When today is full the commit goes to the next day with capacity (tomorrow, else the day after, and so on, up to 3650 days) at the first free spread-out slot: 00:00 local wall-clock time in the configured timezone, then one hour apart. If the limit would not fit at one-hour spacing (limit above 24) the spacing shrinks to `24h/limit` so the cap is never exceeded.
 - **User chooses date and time (decided):** when a commit overflows, the commit flow prompts for the date and time and offers the rule above as the default. A date alone takes the first free slot on that day; a date and time is used exactly. An explicit date at its limit is refused with a message naming the date and limit, never silently moved. Dates and times in the past are refused. With no terminal (for example a commit made from an IDE) the default is used without prompting. The prompt itself belongs to the commit flow (Task 7); the scheduler only supplies the default and validates the answer.
 - A reservation consumes capacity while pending or awaiting recovery. Canceling a reservation frees capacity only after confirming no associated commit was created.
-- The default daily cap is **20 commits per UTC day** per repository (decided). It is configurable, must be a positive integer, and can be changed globally or per repository.
-- gitdrop's own commands (`commit`, `force`, `push`, ...) support only a named branch in a non-bare, non-shallow, non-linked-worktree repository with at least one commit and no merge/cherry-pick/rebase/revert in progress. They fail before changing refs or state, except for the documented reservation record that can be safely canceled. All other Git commands pass through unchanged.
+- The default daily cap is **20 commits per day** per repository (decided). It is configurable, must be a positive integer, and can be changed globally or per repository.
+- gitdrop's own commands (`commit`, `force`, `push`, ...) support only a named branch in a non-bare, non-shallow repository. Linked worktrees, a new repository's first commit, and `--amend`/`--fixup`/`--squash` at a rebase stop are allowed; new commits during a rebase, merge, cherry-pick or revert are refused with a hint naming the Git command to finish it (see "Collision resolutions"). They fail before changing refs or state, except for the documented reservation record that can be safely canceled. All other Git commands pass through unchanged.
 - Commit scheduling does not use commit hooks. The only managed hook is `pre-push`, the safety net for an ordinary `git push` (it refuses commits dated in the future); `gitdrop push` computes an explicit safe ref update. Hooks can be bypassed or removed (for example `git push --no-verify`), so local enforcement cannot protect against a deliberately bypassed hook, and plain `git commit` cannot be scheduled because nothing intercepts it.
 - If an interrupted `gitdrop commit` cannot be proven recoverable, stop and record a recovery condition. Never silently make a second commit, reset a branch, delete user data, or discard a commit.
 - Network access is not used by the application except when the user invokes a push and native Git contacts the configured remote.
 - Automated tests use temporary local bare remotes. Real-remote and commit-timing checks (for example how GitHub shows scheduled dates) run only against the user's dedicated GitHub test account, never their main account. Credentials are requested from the user when first needed and are never written to the repo, plan or logs.
 - Command names (decided): `gitdrop commit` creates a scheduled commit and takes `--date YYYY-MM-DD [--at HH:MM]` to choose the time without the prompt; `gitdrop force -m MESSAGE` is a commit that bypasses the cap and is marked as an override. `init`, `config` and `status` are Git's, so gitdrop's equivalents are `setup`, `limit` and `queue`. `gitdrop git <args>` always runs Git (an escape hatch for names gitdrop owns). Changing the date of an existing commit is `gitdrop commit --amend --date ...`.
 - **Git compatibility (decided):** gitdrop is Git plus time. Any command gitdrop does not own passes straight to `git` with its streams and exit status (built; Task 1.3). Names gitdrop owns or will own are reserved and never fall through to Git, because plain `git commit` or `git push` would skip scheduling and the push guard. Commands that create commits themselves (`merge`, `cherry-pick`, `revert`, `pull`, `rebase`) are not scheduled in the MVP; they count after the fact and `queue` warns if a day is over its limit.
-- **Commit options (decided):** see the table under Task 7.2. `--amend` keeps the commit's dates and never changes the count; `-C/-c` reuse message and author identity but take the scheduled dates; `--fixup/--squash` commits are exempt from the cap and keep the real time. Git's own `--date` and `--reset-author` are refused.
+- **Commit options (decided):** see the table under Task 7.2. `--amend` keeps the author date (so it never changes the count) and sets the committer date to the later of the old committer date and now; `-C/-c` reuse message and author identity but take the scheduled dates; `--fixup/--squash` commits are exempt from the cap and keep the real time. Git's own `--date` and `--reset-author` are refused.
 - **Push guard date (decided):** a commit is "in the future" if the later of its author and committer date is in the future, so a plain `rebase` (which sets the committer date to now) or any other history command cannot leak a future-dated commit.
 
 ## Running when the computer is off (decided)
@@ -65,29 +65,51 @@ gitdrop is meant to behave like Git for **every** Git command, with time handled
 
 ### Decisions to re-check whenever a command is taken up
 
-- **D1 Counting is derived from the repository** (author date, current user's email, non-merge, `--branches --remotes`, exempt `fixup!`/`squash!`/`amend!`, forced commits excluded).
+- **D1 Counting is derived from the repository** (author date bucketed by the commit's own offset, mailmap email, non-merge, `--branches --remotes HEAD` in a window, deduplicated by email + author timestamp + subject, exempt `fixup!`/`squash!`/`amend!`, forced commits excluded by the same key).
 - **D2 Both dates are set to the scheduled time at creation; the push guard uses the later of the two.**
 - **D3 Names gitdrop owns never fall through to Git, and git's global options before them are refused.**
 - **D4 Everything else is a pure pass-through with no gitdrop bookkeeping.**
 - **D5 Past dates and times are refused; a full day overflows to the next day with room; an explicit full day is refused, never moved.**
-- **D6 `--amend` keeps dates and never changes the count; `-C/-c` take the scheduled dates; `fixup!`/`squash!` are exempt from the cap.**
-- **D7 Limits are per repository (not per branch), days are UTC, overflow slots are one hour apart from 00:00 UTC.**
-- **D8 gitdrop's own commands need a named branch, no linked worktree, at least one commit, no merge/rebase/cherry-pick/revert in progress.**
+- **D6 `--amend` keeps the author date and never changes the count (committer date = later of old and now); `-C/-c` take the scheduled dates; `fixup!`/`squash!` are exempt from the cap.**
+- **D7 Limits are per repository (not per branch); "today" and slots use the configured timezone (default UTC), overflow slots are one wall-clock hour apart from 00:00 local; past commits are bucketed by their own offset.**
+- **D8 gitdrop's own commands need a named branch in a non-bare, non-shallow repo; root commits, linked worktrees and amend/fixup at a rebase stop are allowed; new commits during merge/rebase/cherry-pick/revert are refused with a hint.**
 - **D9 Only a `pre-push` hook is installed; hooks can be bypassed.**
 - **D10 gitdrop never rewrites history by itself.**
 - **D11 `gitdrop commit` reserves, releases the lock, runs `git commit`, then finalizes; a crash is recovered from the reservation record.**
 - **D12 Commits carry their final dates, so a powered-off machine only has to catch up on pushing.**
 
-### Collisions already spotted (not yet decided)
+### Collision resolutions (decided 2026-12-22)
 
-1. **D8 vs allowing `--amend`.** The usual moment to amend is a `rebase -i` `edit`/`reword` stop, but a rebase in progress makes gitdrop refuse. Likely fix: allow `--amend` and `--fixup` (they add no net commit) during a rebase. Git itself refuses `--amend` in the middle of a merge, so only the rebase case matters.
-2. **D8 vs a brand-new repository.** The first commit is refused (no commits yet), so the user must make it with `gitdrop git commit`. Probably relax once root commits are tested.
-3. **D1/D7 vs the user's local calendar.** Days are UTC. For a user at UTC+5:30, "today" in gitdrop ends at 05:30 local time, so a day can look full when the user thinks it is a new day. Needs a decision (a display timezone, or counting in a configured timezone).
-4. **D1 vs history commands that copy commits.** `cherry-pick`, `am` and `rebase --onto` can duplicate or re-date commits, so a day's count can change after the fact, including for future days.
-5. **D1 (forced marks) vs anything that gives a commit a new ID.** The "forced" mark is stored by commit ID, so after an amend or rebase the exemption is lost and the day looks over its limit. Candidate fix: store the mark in a git note that Git copies on rewrite (`notes.rewriteRef`).
-6. **D3 vs aliases.** `git config alias.ci commit` makes `gitdrop ci` run plain `git commit`; `help.autocorrect` can turn a typo into `commit` or `push`. Candidate fix: resolve aliases before routing.
-7. **D3 vs the user's own external commands.** Tools such as git-extras provide `git setup`, so reserving `setup` hides them. The `gitdrop git <args>` escape hatch is therefore required, not optional, once the first reserved command is built.
-8. **D2/D9 vs other ways to push.** `git push --no-verify`, tags that point at future commits, `--mirror`, IDEs and libraries that do not run hooks, another clone of the same repository. The guard can only ever be a safety net.
+Decided after a parallel review by Codex and four fresh-context reviewers. The reasoning and the alternatives that were rejected are in `concepts_brief.md`. Items marked **verify** need the GitHub test account.
+
+**Core rule: a commit is identified by `(mailmap author email, author timestamp, subject)`.** Amend, rebase, cherry-pick and `am` keep all three, so a commit and its copies count once. This covers a rebased local branch next to a stale `origin/feature` that still holds the old copies. Force marks are stored under the same key, so they survive rewrites with no git notes. Date-resetting rewrites (`rebase --ignore-date`) give many commits one second, but their subjects differ, so they still count separately. When the key changes (reword, `--reset-author`, mailmap edit), both copies count until the old one leaves the refs. That overcount is deliberate: it tightens the cap, it never loosens it.
+
+1. **Amend at a rebase stop:** `gitdrop commit --amend`, `--fixup` and `--squash` are allowed while a rebase is in progress. The branch is read from `rebase-merge/head-name` (or `rebase-apply/head-name`). New commits during a rebase (splitting a commit) are refused with `finish the rebase, or use gitdrop git commit`. Merge, cherry-pick and revert in progress: refused with a hint to finish with the Git command (`git commit`, `git cherry-pick --continue`, ...).
+2. **New repository:** the root commit is allowed. Recovery treats "no parent" as the expected parent.
+3. **Local calendar:** past commits are bucketed by the offset each commit carries, which is how GitHub places commits on its graph. **verify** on the test account. The configured IANA timezone (default `UTC`; `setup` offers the system zone) decides "today", where 00:00 falls, the offset gitdrop writes into new commits, and how `queue` displays times. Changing the zone never moves past commits between days; it affects only commits not yet made. `gitdrop limit --timezone` shows today's count and remaining slots in the new zone before saving. DST: automatic slots skip wall-clock times that do not exist; an explicit `--at` that does not exist is refused (D5: never moved); an ambiguous time takes the earlier instant. Task 4.4 implements this.
+4. **Copies from cherry-pick, am and rebase --onto:** deduplicated by the core rule.
+5. **Force marks after a rewrite:** keyed by the core rule. A mark lost through `--reset-author` makes the commit count, which is the safe direction. A public `Gitdrop-Forced:` trailer is a possible later opt-in.
+6. **Aliases and autocorrect:** one `git config --get-regexp '^(alias\..*|help\.autocorrect)$'` call per routed command. If the user runs `gitdrop <alias>` and the alias expands to a name gitdrop owns, gitdrop refuses with a hint naming the alias (`'ci' is an alias for 'commit': run gitdrop commit, or gitdrop git ci for plain Git`). It does not reimplement alias expansion. If `help.autocorrect` would run a guess automatically (`immediate` or a delay), pass-through adds `-c help.autocorrect=0` (suggest only), so a typo never silently becomes `commit` or `push`. Settings `prompt` and `never` are left alone. Typing `git ci` cannot be intercepted; `doctor` lists aliases that bypass gitdrop.
+7. **Shadowed external commands:** `gitdrop git <args>` is built next, before the first reserved command. Later, `doctor` lists `git-<name>` executables on PATH that gitdrop shadows.
+8. **Other push paths:** the pre-push hook checks every commit each pushed ref (branches, tags, mirror) would send that is not already on the remote (`<new> --not --remotes=<remote>`). It uses the later of the author and committer date. The default stays the hook, and the docs say plainly that no local mechanism blocks explicit-URL pushes, hook-less clients or other clones. A later opt-in **relay** is planned (Milestone 10). It is a local bare repository set as `pushurl`, and its `pre-receive` hook forwards each push to the real remote synchronously, inside the user's own push. It accepts only if the remote accepted, so `--no-verify` cannot skip it and tracking refs stay true. The timer-forwarded outbox was rejected.
+
+**Error-class decisions**
+
+- **Identities:** mailmap-aware `%aE` through `.mailmap`. No new setting.
+- **Dates on every gitdrop commit:** always explicit, written with the configured zone's offset. The allocator never gives the same second twice in a repository, so a commit's author second is its fingerprint. Recovery finds the commit by that fingerprint on the branch tip and its recent first-parent ancestors. It no longer demands HEAD == expected, which removes the false alarm when an IDE or second terminal commits in between.
+- **Amend and committer dates:** an amend keeps the author date and sets the committer date to the later of the old committer date and now. This is plain `git commit --amend` behaviour, except that a future committer date is kept. It keeps committer dates from going back in time, which the counting window relies on. **verify** that GitHub's graph uses the author date.
+- **Counting window:** `git log --since=<local midnight - 2 days> --branches --remotes HEAD --no-merges`, bucketed in Go. Measured on 200k commits and 5k remote refs: 0.025 s with the window against 0.9 s unbounded. Allocation only reads today and later days, so the window is safe. The push guard does **not** use a window.
+- **Supported states:** linked worktrees are allowed. Detached HEAD, bare and shallow repositories are still refused for gitdrop's own commands; counting still includes `HEAD`.
+- **Repository identity:** a random `gitdrop.id` in `.git/config` keys the config, registry and ledger. It is shared by linked worktrees and survives moves. `doctor` flags duplicates from `cp -r`. No migration is needed because nothing has been released yet.
+- **Stale reservations:** the committing process holds a `flock` on a per-reservation lock file. If the lock can be taken, the owner is dead, so a reused process ID no longer matters.
+- **Stale ledger entries:** left alone; `doctor` offers cleanup.
+- **Pushing after an amend:** `gitdrop push` accepts `--force-with-lease` and `--force-if-includes`. Bare `--force` is refused with a hint (`gitdrop git push --force` stays available).
+- **Two machines:** the cap for unpushed, future-dated commits is per machine (documented). The subject in the key stops two laptops' 00:00 commits from collapsing into one count.
+- **What GitHub counts:** GitHub counts only the default branch; gitdrop counts all branches, which errs on the safe side. Squash merges made on GitHub are outside gitdrop's control (documented).
+- **Wrapper recursion:** a `GITDROP_DEPTH` environment guard, and a refusal when the resolved `git` executable is gitdrop itself.
+- **Cost:** `Discover` uses `status -uno`.
+- **Debuggability:** `queue --explain [DATE]` prints one line per commit: ID, email, author time with offset, the ref it was found on, and a verdict (counted, fixup-exempt, forced, merge, duplicate of `<id>`, other email, or outside the window). The ledger stores each allocation's inputs (count, limit, window, zone). `GITDROP_TRACE=1` logs every Git subprocess with its duration.
+- **Testing:** one table test per collision now. After Milestones 7 and 8, add a scenario fuzzer that runs random Git operations against a fake clock and checks two invariants: the remote never holds a future-dated commit, and gitdrop never changes a commit ID it did not create. It must include the amend-then-reorder case.
 
 ### Kinds of error these interactions can cause
 
@@ -105,7 +127,7 @@ gitdrop is meant to behave like Git for **every** Git command, with time handled
 - The first release is Linux-first, local-first, and does not require GitHub authentication or a hosted service.
 - Use Go and Cobra; use native Git for Git object, ref, index, and transport operations.
 - Use JSON for initial configuration and ledger storage. Include schema versions and reject unsupported future versions without overwriting them.
-- Use UTC as the canonical scheduling timeline and display timestamps with an explicit `Z` suffix.
+- Store instants unambiguously (epoch plus offset). "Today" and slots follow the configured IANA timezone (default UTC); every displayed time names its zone and offset, for example `2026-12-23 02:00 IST (+0530)`.
 - Keep global state private to the current OS user; write files atomically and serialize state changes with a process lock.
 - Preserve original metadata and enough before/after information to recover failed commit-date adjustments.
 - Do not install or change hooks without `gitdrop setup` run inside the repository; do not remove user data during ordinary uninstall.
@@ -113,7 +135,7 @@ gitdrop is meant to behave like Git for **every** Git command, with time handled
 - Refuse ambiguous or unsupported workflows before mutating refs. Explain the specific unsupported condition and a safe next step.
 - Commit dates are set when the commit is created, so commit IDs never change. Any later change to a commit's date (a possible future `schedule` command) is an amend that changes its ID and affects descendants, signatures, tags, branches, remotes and collaborators; document this clearly if it is ever added.
 - Do not promise GitHub contribution squares. Email association, repository eligibility, branch eligibility, and GitHub processing are outside this tool's control.
-- Scheduling can target any future UTC date and time (decided), automatically or via `gitdrop commit --date` with an optional `--at`.
+- Scheduling can target any future date and time in the configured timezone (decided), automatically or via `gitdrop commit --date` with an optional `--at`.
 - Git-compatible passthrough (branch, checkout, revert and so on), keyword-triggered push-everything, remote-conflict resolution (choose cloud, local Git, or gitdrop version) and a VS Code extension/UI are **planned but not in the MVP**; each needs its own design milestone before implementation. The README lists them under planned behavior.
 - Do not add features beyond the README MVP: no GUI, daemon, cloud sync, account, provider-specific API, automatic history rebase, or Windows/macOS support in this release.
 
@@ -136,7 +158,7 @@ gitdrop is meant to behave like Git for **every** Git command, with time handled
 - `internal/config/`: config structs, defaults, precedence, validation, serialization.
 - `internal/state/`: state paths, schemas, locks, atomic file writes, global repository registry, ledger, reservations, recovery transitions.
 - `internal/git/`: subprocess runner and typed Git queries. No shell command strings and no direct Git object/ref format implementation.
-- `internal/schedule/`: pure UTC usage/allocation calculations.
+- `internal/schedule/`: pure usage/allocation calculations (timezone passed in).
 - `internal/hooks/`: the managed `pre-push` hook: script content, ownership markers, snapshots and restore logic.
 - `internal/commit/`: `gitdrop commit` argument validation and the reserve, commit, finalize transaction around Git and state.
 - `internal/push/`: outgoing commit enumeration, eligibility checks, safe refspec construction, pre-push input parsing.
@@ -153,11 +175,11 @@ Implement the minimum durable model needed to explain, audit, and recover behavi
 
 ### Global configuration
 
-Fields: `schema_version`, `daily_limit`, `timezone` (fixed to `UTC` in MVP), `state_dir` only if an override is supported, and optional display preferences. Default file is under the platform's user config directory; mutable ledger/lock/recovery data is under the user state directory. `GITDROP_CONFIG` and `GITDROP_STATE` may override paths for tests and advanced use. Config precedence: built-in defaults < global file < repository config < command flags. A repository may raise or lower its own `daily_limit` freely.
+Fields: `schema_version`, `daily_limit`, `timezone` (IANA name, default `UTC`; see Task 4.4), `state_dir` only if an override is supported, and optional display preferences. Default file is under the platform's user config directory; mutable ledger/lock/recovery data is under the user state directory. `GITDROP_CONFIG` and `GITDROP_STATE` may override paths for tests and advanced use. Config precedence: built-in defaults < global file < repository config < command flags. Repository entries are keyed by a random `gitdrop.id` stored in the repository's own `.git/config` (shared by linked worktrees, survives moving the directory), not by path; `doctor` flags two paths with the same ID (a `cp -r` copy). A repository may raise or lower its own `daily_limit` freely.
 
 ### Repository registration
 
-Fields: canonical repository root, stable repository identifier (derive from normalized absolute path in MVP), registration time, managed hook path, snapshots of replaced hook state if any, and tool version. Do not store remote credentials or tokens.
+Fields: canonical repository root, stable repository identifier (the `gitdrop.id` from the repository's `.git/config`), registration time, managed hook path, snapshots of replaced hook state if any, and tool version. Do not store remote credentials or tokens.
 
 ### Ledger entry
 
@@ -357,6 +379,17 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [ ] Plan against an in-memory copy of the ledger; do not persist reservations.
 - [ ] Return per-item success/refusal and resulting daily usage; a single invalid request should not hide results for remaining requests unless the whole plan is structurally invalid.
 - [ ] Test repeated plans produce identical output and leave supplied input unchanged.
+
+### Task 4.4: Zone-true days and the counting key
+
+**Files:** Modify `internal/schedule/*`, `internal/config/config.go`, and their tests. Add the counting query to `internal/git`.
+
+- [ ] `config.Timezone` accepts any IANA name loadable by `time.LoadLocation` (default `UTC`). Validation rejects unknown names.
+- [ ] Allocation takes a `*time.Location`. "Today", day starts and overflow slots are computed in wall-clock time in that zone, not with `Truncate`. DST: skip slots that do not exist, refuse an explicit time that does not exist, and take the earlier instant for an ambiguous one. Uniqueness of slots is checked by instant.
+- [ ] Usage buckets each counted commit by the offset stored in the commit, and the ledger's reservations by the configured zone.
+- [ ] Counting key `(email, author timestamp, subject)` for deduplication and force marks; never give the same second twice in a repository.
+- [ ] Git query: `log --since=<local midnight - 2 days> --branches --remotes HEAD --no-merges` with `%H %aE %at %ad(offset) %s`, NUL-delimited.
+- [ ] Tests: a +0530 user at 02:00 local; a commit carrying +0000 next to configured Asia/Kolkata; a rebased branch beside a stale remote copy counts once; `rebase --ignore-date` commits count separately; DST gap and overlap in America/New_York; changing the zone does not move past commits.
 
 **Acceptance for milestone:** All allocation rules are written in tests and README; the scheduler cannot directly mutate Git or state.
 
@@ -591,13 +624,15 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 The MVP passes every other Git command through unchanged. These tasks add time handling to the commands that create commits or touch the remote, one at a time, each with its own design note and tests.
 
-- [ ] `gitdrop git <args>` escape hatch.
+- [ ] `gitdrop git <args>` escape hatch. Pulled forward: build it before the first reserved command (collision 7).
 - [ ] `rebase` / `pull --rebase`: add `--committer-date-is-author-date` so replayed commits keep committer date equal to author date.
 - [ ] `cherry-pick` and `revert`: allocate dates like `commit` where Git lets us set them (single commit via `GIT_COMMITTER_DATE`/`--date`); decide how to handle ranges.
 - [ ] `merge` and `pull` (merge commits are not counted today): decide whether merge commits need a date at all.
 - [ ] `stash`, `am`, `commit-tree`: decide whether they need handling or stay pass-through.
 - [ ] Remote conflicts: when the remote has changes gitdrop does not have, stop and ask which to keep (remote, local Git, or gitdrop's version), then resolve explicitly.
 - [ ] `gitdrop push --all-due` and the systemd user timer for catch-up (see "Running when the computer is off").
+- [ ] Opt-in push relay: a local bare repository set as `pushurl`, whose `pre-receive` hook forwards each push to the real remote synchronously and accepts only if the remote accepted (collision 8).
+- [ ] Opt-in IDE shim `gitdrop-git` for the IDE's "path to Git" setting (VS Code `git.path`, JetBrains): `commit` goes to gitdrop with the default slot and no prompt, everything else passes through byte for byte. It must never block waiting for input.
 
 ## Command Contract at MVP
 
