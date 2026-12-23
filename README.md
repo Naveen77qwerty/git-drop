@@ -45,9 +45,12 @@ The first gitdrop command in a repository also registers it in the user's state.
 
 ## How the schedule works
 
-- The default limit is **20 counted commits per UTC day per repository**. `gitdrop limit N` sets the current repository's limit. `gitdrop limit --global N` changes the default for repositories without an override. `gitdrop limit --unset` removes the current repository's override.
+- The default limit is **20 counted commits per day per repository**. `gitdrop limit N` sets the current repository's limit. `gitdrop limit --global N` changes the default for repositories without an override. `gitdrop limit --unset` removes the current repository's override.
+- **Days run in one time zone**, UTC unless you pick another: `gitdrop limit --timezone Asia/Kolkata` (any IANA name; it applies to every repository, and `gitdrop setup` names your system zone if it differs). The zone decides "today", where 00:00 falls for overflow slots, the offset written into the commits gitdrop dates (`+0530`), and how times are shown (`2026-12-23 02:00 +0530`).
+- **A commit counts on the date its own timestamp shows**, which is how GitHub places commits on the contribution graph. A plain `git commit` made on a machine whose clock says `+0530` counts on its `+0530` date even when gitdrop's zone is UTC. Changing the zone never moves commits already made; it only affects new ones.
+- **Daylight saving:** overflow slots skip wall-clock times that do not exist (the hour the clocks jump over); a time that happens twice takes the earlier one. An explicit `--at` in the skipped hour is refused, never moved.
 - When today's repository count is below the limit, a normal `gitdrop commit` uses the current time. Once the day is full, it assigns a future slot on the next day with room. The interactive prompt lets you choose a date and time; in noninteractive use, gitdrop selects the next available slot.
-- `gitdrop commit --date YYYY-MM-DD --at HH:MM[:SS]` requests an exact UTC slot. A full date or a time in the past is refused instead of silently moved.
+- `gitdrop commit --date YYYY-MM-DD --at HH:MM[:SS]` requests an exact slot, as a date and wall-clock time in the configured zone. A full date or a time in the past is refused instead of silently moved.
 - Scheduled slots are ordered by branch ancestry: a child commit cannot be earlier than its parent. The FIFO push queue also stops at the first commit that is not due.
 - A scheduled commit is created with its final author and committer dates. No later amend is needed just to schedule it, so the initial commit ID stays stable.
 - The repository's commit history is reconciled with gitdrop's local queue. Amend, rebase, reset, cherry-pick, and other Git operations can change commit IDs or ancestry; gitdrop tries to follow those changes using commit metadata and the current graph. Ambiguous matching can produce duplicate or missing queue entries, so inspect `gitdrop queue` after history rewrites.
@@ -95,6 +98,17 @@ Queue states:
 - **blocked**: due now, but stuck behind a waiting commit. A branch only moves along its own first-parent history, so a merged-in commit that is due waits for its merge commit.
 
 `gitdrop push` pushes the longest due prefix of the selected branch using an explicit refspec. `--all` checks every local branch in the current repository; `--all-due` checks all registered repositories. It never pushes a later child around an earlier waiting parent. `--dry-run` shows the native Git push without updating the remote.
+
+**When the remote has commits you don't** (a teammate pushed, or you amended or rebased commits you had already pushed), a push can't be a fast-forward. gitdrop shows both sides and asks which version wins:
+
+| Choice | Flag | What happens |
+|---|---|---|
+| yours on top (gitdrop's version) | `--rebase` | your commits are replayed onto the remote's, keeping their scheduled times, then the due ones are pushed |
+| both | `--merge` | the remote's commits are merged in; the merge commit is dated after your newest commit, so it waits with them |
+| the remote's (cloud version) | `--keep-remote` | your branch is reset to the remote; your commits are saved as `refs/gitdrop/kept/<branch>-<time>` (`git branch <name> <ref>` brings them back) |
+| yours only (local Git version) | `--force-with-lease` | the remote branch is replaced with your due commits; theirs leave the remote |
+
+Without a terminal gitdrop refuses and names these flags. `--rebase` and `--merge` work on the current branch. If the remote rejects a push because it changed since your last fetch, gitdrop fetches and treats it the same way. Amending a commit that is already pushed prints a warning first.
 
 The pre-push hook installed by `gitdrop setup` checks every ref update and the commits that update would introduce. A normal `git push` is rejected if it would send a future-dated commit. `git push --no-verify`, removal of the hook, another clone, or another machine can bypass local enforcement.
 

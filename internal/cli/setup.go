@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Naveen77qwerty/git-drop/internal/config"
 	"github.com/Naveen77qwerty/git-drop/internal/git"
@@ -68,6 +70,10 @@ never replaced.`,
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Repository %s (id %s)\n", s.repo.Root, s.id)
 			fmt.Fprintf(w, "Daily limit: %d (%s)\n", s.limit(), limitSource(s))
+			fmt.Fprintf(w, "Time zone: %s\n", zoneLine(s.zone, s.now))
+			if sys := systemZone(opts); sys != "" && sys != s.zone.String() {
+				fmt.Fprintf(w, "  Your system time zone is %s; to count days there: gitdrop limit --timezone %s\n", sys, sys)
+			}
 			if noHook {
 				fmt.Fprintln(w, "Pre-push hook: not installed (--no-hook)")
 				return nil
@@ -203,15 +209,47 @@ func limitSource(s *session) string {
 	return "global default"
 }
 
+// zoneLine names a zone and, unless it is UTC, its offset at t.
+func zoneLine(loc *time.Location, t time.Time) string {
+	if loc == time.UTC {
+		return "UTC"
+	}
+	return fmt.Sprintf("%s (%s now)", loc, t.In(loc).Format("-0700"))
+}
+
+// systemZone is the machine's IANA time zone name, or "" if it cannot be
+// told: $TZ if it names a zone, else the target of /etc/localtime.
+func systemZone(opts Options) string {
+	name, _ := opts.Env("TZ")
+	name = strings.TrimPrefix(name, ":")
+	if name == "" {
+		target, err := os.Readlink("/etc/localtime")
+		if err != nil {
+			return ""
+		}
+		_, name, _ = strings.Cut(target, "zoneinfo/")
+	}
+	if _, err := config.LoadZone(name); err != nil {
+		return ""
+	}
+	return name
+}
+
 func newLimitCommand(opts Options) *cobra.Command {
 	var global, unset bool
+	var zone string
 	cmd := &cobra.Command{
 		Use:   "limit [N]",
-		Short: "Show or set the daily commit limit",
+		Short: "Show or set the daily commit limit and time zone",
 		Long: `Show the daily limit, or set it. Every repository starts at the global
 default (20). "gitdrop limit N" sets this repository's limit; --global N sets
 the default for every repository without its own; --unset returns this
-repository to the default.`,
+repository to the default.
+
+Days run from 00:00 to 24:00 in one time zone, UTC unless set with
+--timezone (an IANA name such as Asia/Kolkata; it applies to every
+repository). Commits already made keep the day they show: a commit falls on
+the date its own timestamp shows, the way GitHub's graph places it.`,
 		Args: usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w := cmd.OutOrStdout()
@@ -226,11 +264,23 @@ repository to the default.`,
 			if unset && (n != nil || global) {
 				return UsageError("--unset takes no number and cannot be combined with --global")
 			}
+			if zone != "" {
+				if n != nil || unset || global {
+					return UsageError("--timezone cannot be combined with a limit, --global or --unset")
+				}
+				if err := setTimezone(opts, zone, w); err != nil {
+					return err
+				}
+			}
 			if global {
 				return setGlobalLimit(opts, n, w)
 			}
 			s, err := openSession(opts)
 			if err != nil {
+				var e *Error
+				if zone != "" && errors.As(err, &e) && e.Kind == KindUsage {
+					return nil // outside a repository: the zone is set, nothing to count
+				}
 				return err
 			}
 			if n != nil || unset {
@@ -264,13 +314,40 @@ repository to the default.`,
 			u := schedule.DailyUsage(items, s.id, s.now, s.limit())
 			fmt.Fprintf(w, "Daily limit: %d (%s)\n", s.limit(), limitSource(s))
 			fmt.Fprintf(w, "Global default: %d\n", s.cfg.DailyLimit)
-			fmt.Fprintf(w, "Today %s (UTC): %d counted, %d left\n", u.Date.Format("2006-01-02"), u.Count, u.Remaining)
+			fmt.Fprintf(w, "Time zone: %s\n", zoneLine(s.zone, s.now))
+			fmt.Fprintf(w, "Today %s (%s): %d counted, %d left\n", u.Date.Format("2006-01-02"), s.zone, u.Count, u.Remaining)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "show or set the default for every repository")
 	cmd.Flags().BoolVar(&unset, "unset", false, "return this repository to the global default")
+	cmd.Flags().StringVar(&zone, "timezone", "", "count days in this IANA time zone (every repository), e.g. Asia/Kolkata or UTC")
 	return cmd
+}
+
+// setTimezone saves the time zone days are counted in.
+func setTimezone(opts Options, name string, w io.Writer) error {
+	loc, err := config.LoadZone(name)
+	if err != nil {
+		return UsageError(err.Error())
+	}
+	paths, err := pathsFor(opts)
+	if err != nil {
+		return err
+	}
+	err = state.WithLock(context.Background(), paths.StateDir, func(*state.Store) error {
+		cfg, err := config.Load(paths)
+		if err != nil {
+			return err
+		}
+		cfg.Timezone = loc.String()
+		return config.Save(paths, cfg)
+	})
+	if err != nil {
+		return StateError("cannot update the configuration", err)
+	}
+	fmt.Fprintf(w, "Days now run from 00:00 %s; commits already made keep the day they show\n", loc)
+	return nil
 }
 
 func setGlobalLimit(opts Options, n *int, w interface{ Write([]byte) (int, error) }) error {
@@ -355,7 +432,7 @@ func newDoctorCommand(opts Options) *cobra.Command {
 			}
 			for _, e := range q.Entries {
 				if e.State == state.EntryReserved {
-					warn(fmt.Sprintf("reservation #%d for %s is held by process %d", e.Seq, fmtTime(e.ScheduledAt), e.PID))
+					warn(fmt.Sprintf("reservation #%d for %s is held by process %d", e.Seq, s.fmtTime(e.ScheduledAt), e.PID))
 				}
 			}
 			if problems > 0 {

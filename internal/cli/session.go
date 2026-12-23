@@ -33,7 +33,8 @@ type session struct {
 	id    string
 	paths config.Paths
 	cfg   config.Config
-	now   time.Time
+	zone  *time.Location // the configured time zone
+	now   time.Time      // in zone
 	// reader buffers answers to prompts, so typed-ahead input is not lost
 	// between questions.
 	reader *bufio.Reader
@@ -66,7 +67,8 @@ func openSession(opts Options) (*session, error) {
 	if err != nil {
 		return nil, StateError("cannot load the configuration", err)
 	}
-	s := &session{opts: opts, ctx: ctx, dir: dir, repo: repo, paths: paths, cfg: cfg, now: opts.now()}
+	zone := cfg.Location()
+	s := &session{opts: opts, ctx: ctx, dir: dir, repo: repo, paths: paths, cfg: cfg, zone: zone, now: opts.now().In(zone)}
 	if err := s.register(); err != nil {
 		return nil, err
 	}
@@ -129,7 +131,7 @@ func (s *session) locked(fn func(*state.Store) error) error {
 // queueRepo is the repository as the queue sees it. With st (the state lock
 // held), reservations are judged by their locks.
 func (s *session) queueRepo(st ...*state.Store) queue.Repo {
-	r := queue.Repo{Runner: s.opts.Git, Dir: s.repo.Root, ID: s.id}
+	r := queue.Repo{Runner: s.opts.Git, Dir: s.repo.Root, ID: s.id, Location: s.zone}
 	if len(st) == 1 && st[0] != nil {
 		store := st[0]
 		r.ReservationAlive = func(e state.Entry) bool {
@@ -180,7 +182,9 @@ func (s *session) limit() int {
 }
 
 // policy is the scheduling policy for this repository.
-func (s *session) policy() schedule.Policy { return schedule.Policy{Limit: s.limit()} }
+func (s *session) policy() schedule.Policy {
+	return schedule.Policy{Limit: s.limit(), Location: s.zone}
+}
 
 // email is the current user's author email, used for counting.
 func (s *session) email() (string, error) {
@@ -220,7 +224,7 @@ func (s *session) floorAfter(revs ...string) time.Time {
 			floor = t
 		}
 	}
-	return floor.UTC()
+	return floor.In(s.zone)
 }
 
 // later returns the later of a and b.
@@ -334,20 +338,43 @@ func tagNew(q *state.Queue, since int64, kind state.EntryKind, reason string, pr
 	}
 }
 
-// sameDay reports whether a and b fall on the same UTC day.
-func sameDay(a, b time.Time) bool {
-	ay, am, ad := a.UTC().Date()
-	by, bm, bd := b.UTC().Date()
+// sameDay reports whether a and b fall on the same date in loc.
+func sameDay(a, b time.Time, loc *time.Location) bool {
+	ay, am, ad := a.In(loc).Date()
+	by, bm, bd := b.In(loc).Date()
 	return ay == by && am == bm && ad == bd
 }
 
-// fmtTime renders a time for people: UTC, to the minute unless seconds matter.
-func fmtTime(t time.Time) string {
-	t = t.UTC()
+// fmtTime renders a time for people in loc, to the minute unless seconds
+// matter: "2026-12-23 02:00 UTC", or with the offset in any other zone,
+// "2026-12-23 02:00 +0530" (headers name the zone).
+func fmtTime(t time.Time, loc *time.Location) string {
+	t = t.In(loc)
+	layout := "2006-01-02 15:04"
 	if t.Second() != 0 {
-		return t.Format("2006-01-02 15:04:05 UTC")
+		layout += ":05"
 	}
-	return t.Format("2006-01-02 15:04 UTC")
+	if loc == time.UTC {
+		return t.Format(layout) + " UTC"
+	}
+	return t.Format(layout + " -0700")
+}
+
+// fmtTime renders t in the configured zone.
+func (s *session) fmtTime(t time.Time) string { return fmtTime(t, s.zone) }
+
+// zoneOf is the configured time zone, for commands that run without a
+// session (the pre-push hook); UTC if the config cannot be read.
+func zoneOf(opts Options) *time.Location {
+	paths, err := config.DefaultPaths(opts.Env, opts.Home)
+	if err != nil {
+		return time.UTC
+	}
+	cfg, err := config.Load(paths)
+	if err != nil {
+		return time.UTC
+	}
+	return cfg.Location()
 }
 
 func short(id string) string {

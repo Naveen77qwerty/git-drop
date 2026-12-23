@@ -29,7 +29,7 @@ stdout '^origin/topic$'
 exec gitdrop commit -q --amend -m 'topic work, reworded'
 ! exec gitdrop push
 stderr '^gitdrop: topic: origin/topic has commits that topic does not; nothing pushed$'
-stderr 'push with --force-with-lease'
+stderr '--force-with-lease. overwrites theirs'
 ! exec gitdrop push -f
 stderr 'plain --force is refused'
 exec gitdrop push --force-with-lease

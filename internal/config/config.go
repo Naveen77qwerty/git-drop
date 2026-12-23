@@ -7,6 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"time"
+	// The zone database is built in, so a zone name means the same thing on
+	// every machine, including ones without /usr/share/zoneinfo.
+	_ "time/tzdata"
 
 	"github.com/Naveen77qwerty/git-drop/internal/state"
 )
@@ -17,7 +22,7 @@ const (
 	// DefaultDailyLimit is the per-repository daily commit cap every
 	// repository starts with.
 	DefaultDailyLimit = 20
-	// UTC is the only supported scheduling timezone in this release.
+	// UTC is the default timezone: days run from 00:00 UTC.
 	UTC = "UTC"
 )
 
@@ -79,7 +84,7 @@ func Load(p Paths) (Config, error) {
 	return cfg, nil
 }
 
-// Validate checks a config for supported schema, positive limits, the UTC
+// Validate checks a config for supported schema, positive limits, a known
 // timezone, and well-formed repository keys.
 func Validate(c Config) error {
 	switch {
@@ -92,8 +97,8 @@ func Validate(c Config) error {
 	if c.DailyLimit < 1 {
 		return fmt.Errorf("daily_limit must be a positive integer, got %d", c.DailyLimit)
 	}
-	if c.Timezone != UTC {
-		return fmt.Errorf("timezone must be %q, got %q", UTC, c.Timezone)
+	if _, err := LoadZone(c.Timezone); err != nil {
+		return err
 	}
 	for repo, rc := range c.Repositories {
 		if !state.ValidRepoID(repo) {
@@ -136,4 +141,27 @@ func Save(p Paths, c Config) error {
 		return fmt.Errorf("create config directory %s: %w", p.ConfigDir, err)
 	}
 	return state.WriteJSONAtomic(p.ConfigFile, c, 0o600)
+}
+
+// LoadZone returns the time zone with an IANA name such as "Asia/Kolkata" or
+// "UTC". "Local" and the empty name are refused: a day must mean the same
+// thing on every machine that reads the config.
+func LoadZone(name string) (*time.Location, error) {
+	if name == "" || strings.EqualFold(name, "local") {
+		return nil, fmt.Errorf("timezone must be an IANA name like \"Asia/Kolkata\" or \"UTC\", got %q", name)
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("timezone %q is not a known IANA time zone (like \"Asia/Kolkata\" or \"UTC\")", name)
+	}
+	return loc, nil
+}
+
+// Location is the configured time zone (UTC if the config was not validated).
+func (c Config) Location() *time.Location {
+	loc, err := LoadZone(c.Timezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }

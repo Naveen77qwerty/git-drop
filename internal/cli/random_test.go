@@ -73,6 +73,8 @@ type world struct {
 	t        *testing.T
 	rng      *rand.Rand
 	seed     int64
+	zone     string         // the time zone gitdrop counts days in
+	machine  *time.Location // the zone plain Git commits are dated in
 	root     string
 	repo     string // the user's clone
 	mate     string // a teammate's clone
@@ -106,6 +108,16 @@ func newWorld(t *testing.T, seed int64) *world {
 		branches: []string{"main"},
 		stats:    map[string]*[2]int{},
 	}
+	// Days run in one zone while plain commits may carry another offset, so
+	// the count must place each commit on the date its own offset shows.
+	zones := []string{"UTC", "Asia/Kolkata", "America/New_York", "Pacific/Chatham", "America/St_Johns"}
+	w.zone = zones[w.rng.Intn(len(zones))]
+	machine := zones[w.rng.Intn(len(zones))]
+	var err error
+	if w.machine, err = time.LoadLocation(machine); err != nil {
+		t.Fatal(err)
+	}
+	w.record("gitdrop counts days in %s; plain commits are dated in %s", w.zone, machine)
 	w.env = []string{
 		"HOME=" + home,
 		"PATH=" + os.Getenv("PATH"),
@@ -115,7 +127,7 @@ func newWorld(t *testing.T, seed int64) *world {
 		"GITDROP_STATE=" + filepath.Join(home, ".local", "state", "gitdrop"),
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(home, ".gitconfig"),
 		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_EDITOR=true", "GIT_PAGER=cat", "TZ=UTC", "LC_ALL=C",
+		"GIT_EDITOR=true", "GIT_PAGER=cat", "TZ=" + machine, "LC_ALL=C",
 	}
 	w.must(root, "git", "init", "-q", "--bare", w.remote)
 	w.must(root, "git", "init", "-q", w.repo)
@@ -129,6 +141,7 @@ func newWorld(t *testing.T, seed int64) *world {
 	w.must(w.mate, "git", "config", "user.name", "Mate")
 	w.must(w.repo, "gitdrop", "setup")
 	w.must(w.repo, "gitdrop", "limit", strconv.Itoa(w.limit))
+	w.must(w.repo, "gitdrop", "limit", "--timezone", w.zone)
 	return w
 }
 
@@ -147,6 +160,7 @@ func (w *world) step(i int) {
 		{2, "plain commit", w.actPlainCommit},
 		{8, "advance clock", w.actAdvance},
 		{6, "gitdrop push", w.actPush},
+		{3, "push --rebase/--merge/--keep-remote", w.actResolve},
 		{3, "git push", w.actGitPush},
 		{3, "branch", w.actBranch},
 		{4, "switch", w.actSwitch},
@@ -240,6 +254,13 @@ func (w *world) actAdvance() {
 
 func (w *world) actPush() {
 	w.pushAll()
+}
+
+// actResolve pushes the current branch with a choice for a remote that has
+// commits it lacks (a teammate's, or the old copy of an amended commit).
+// Rebasing keeps author dates and merges never count, so no day may go over.
+func (w *world) actResolve() {
+	w.gitdropCounted("push", "-q", w.pick([]string{"--rebase", "--merge", "--keep-remote"}))
 }
 
 func (w *world) actGitPush() {
@@ -369,16 +390,17 @@ func (w *world) gitdropCounted(args ...string) {
 	}
 }
 
-// counts returns the number of counted commits per UTC day, the way the
-// README defines it: non-merge commits by the user on any branch or remote
-// ref, once per (email, author time, subject), minus fixup/squash/amend
-// subjects and forced commits.
+// counts returns the number of counted commits per day, the way the README
+// defines it: non-merge commits by the user on any branch or remote ref,
+// once per (email, author time, subject), minus fixup/squash/amend subjects
+// and forced commits, each on the date its own offset shows.
 func (w *world) counts() map[string]int {
 	forced := w.forcedKeys()
-	out, _ := w.run(w.repo, "git", "log", "--no-merges", "--branches", "--remotes", "HEAD", "--format=%aE%x00%at%x00%s")
+	out, _ := w.run(w.repo, "git", "log", "--no-merges", "--branches", "--remotes", "HEAD", "--date=format:%Y-%m-%d", "--format=%ad%x00%aE%x00%at%x00%s")
 	seen := map[string]bool{}
 	days := map[string]int{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		day, line, _ := strings.Cut(line, "\x00")
 		f := strings.SplitN(line, "\x00", 3)
 		if len(f) != 3 || f[0] != "dev@example.com" {
 			continue
@@ -391,8 +413,7 @@ func (w *world) counts() map[string]int {
 		if strings.HasPrefix(f[2], "fixup! ") || strings.HasPrefix(f[2], "squash! ") || strings.HasPrefix(f[2], "amend! ") || forced[key] {
 			continue
 		}
-		unix, _ := strconv.ParseInt(f[1], 10, 64)
-		days[time.Unix(unix, 0).UTC().Format("2006-01-02")]++
+		days[day]++
 	}
 	return days
 }
@@ -527,7 +548,9 @@ func (w *world) finish() {
 			continue
 		}
 		if _, ok := w.run(w.repo, "git", "rev-parse", "-q", "--verify", "origin/"+b); ok {
-			w.run(w.repo, "gitdrop", "pull", "-q", "--no-rebase", "--no-edit", "origin", b)
+			// Unrelated histories: an amend of the pushed root commit
+			// gives the branch a new root; bring the remote one in anyway.
+			w.run(w.repo, "gitdrop", "pull", "-q", "--no-rebase", "--no-edit", "--allow-unrelated-histories", "origin", b)
 			w.cleanup()
 		}
 	}
@@ -617,7 +640,7 @@ func (w *world) envValue(key string) string {
 }
 
 func (w *world) gitAt(dir string, at time.Time, args ...string) {
-	d := at.Format(time.RFC3339)
+	d := fmt.Sprintf("@%d %s", at.Unix(), at.In(w.machine).Format("-0700"))
 	w.runEnv(dir, []string{"GIT_AUTHOR_DATE=" + d, "GIT_COMMITTER_DATE=" + d}, append([]string{"git"}, args...)...)
 }
 
@@ -684,7 +707,7 @@ func (w *world) record(format string, args ...any) {
 func (w *world) fail(format string, args ...any) {
 	w.t.Helper()
 	tail := w.log
-	if len(tail) > 80 {
+	if len(tail) > 80 && os.Getenv("GITDROP_RANDOM_LOG") != "1" {
 		tail = tail[len(tail)-80:]
 	}
 	w.t.Fatalf("seed %d (replay: GITDROP_RANDOM_SEED=%d): %s\n\nlast steps:\n%s\n\nrepository: %s",

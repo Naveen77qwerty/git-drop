@@ -27,8 +27,17 @@ It holds `remote.git` (a bare repository standing in for GitHub), `repo` (your
 clone, set up with a limit of **3 commits a day** so the limit is quick to
 reach) and `teammate` (a second clone, for pushing someone else's commits).
 
-All of gitdrop's times are **UTC**. On a UTC+05:30 clock, gitdrop's "today"
-runs from 05:30 to 05:30 local time.
+gitdrop counts days in **UTC** until you pick a zone. On a UTC+05:30 clock,
+UTC's "today" runs from 05:30 to 05:30 local time. To count your own days
+(the sandbox's `repo`, or any repository: the zone is global):
+
+```sh
+gitdrop limit --timezone Asia/Kolkata
+```
+
+After that, times show as `2026-12-23 02:00 +0530`, overflow commits start at
+00:00 your time, and the commits gitdrop dates carry `+0530`. The examples
+below show UTC; with a zone set you see your own dates and offsets instead.
 
 ## 3. Things to try
 
@@ -125,6 +134,22 @@ with them instead of letting them out early. The teammate's commit does not
 count toward your limit. With `gitdrop pull --rebase` your commits keep their
 scheduled times instead.
 
+You can also skip the pull and just push. gitdrop notices the remote moved
+(it fetches when the push is rejected), lists the teammate's commits and asks:
+
+```sh
+cd ../teammate
+echo again > team.txt; git commit -qam "more teammate work"; git push
+cd ../repo
+gitdrop commit -am "mine"      # after an edit
+gitdrop push
+```
+
+Answer `r` (yours on top, times kept), `m` (merge), `k` (keep theirs; yours
+are saved as `refs/gitdrop/kept/...`), `o` (overwrite theirs) or `s` (skip).
+Outside a terminal, pass `--rebase`, `--merge`, `--keep-remote` or
+`--force-with-lease` instead.
+
 ### 3.7 Branches
 
 - `gitdrop merge feature`: the merge commit is dated after both sides; merge
@@ -188,8 +213,6 @@ State lives in `~/.local/state/gitdrop/` (`registry.json`, and
 
 ## Known limits right now
 
-- Days are UTC. Counting in your own time zone is decided but not built yet
-  (plan.md, Task 4.4).
 - A squash-merged pull request's commits count twice until the branch is
   deleted (`gitdrop pr merge N --squash -d` avoids it).
 - A rebase keeps each commit's time, so a rebased commit can be dated before

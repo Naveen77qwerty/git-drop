@@ -21,6 +21,12 @@ type pushFlags struct {
 	all, allDue, dryRun, setUpstream, quiet, verbose, noVerify, forceIfIncludes, force bool
 	lease                                                                              string
 	pushOptions                                                                        []string
+	// onDiverge is what to do when the remote branch has commits the local
+	// one does not; empty asks at a terminal and refuses elsewhere.
+	onDiverge divergeChoice
+	// retried is set on the second attempt at a lane, after a fetch or a
+	// resolution, so a lane is never resolved twice.
+	retried bool
 }
 
 // gitArgs returns the git push options these flags translate to.
@@ -51,6 +57,7 @@ func (f pushFlags) gitArgs() []string {
 
 func newPushCommand(opts Options) *cobra.Command {
 	var f pushFlags
+	var rebase, merge, keepRemote bool
 	cmd := &cobra.Command{
 		Use:   "push [<remote> [<branch>]]",
 		Short: "Push each branch's due commits, oldest first, holding back the rest",
@@ -61,12 +68,35 @@ later. Nothing is rewritten; the remote simply receives fewer commits.
 
 With no arguments the current branch is pushed to its upstream (or, for a new
 branch, to origin under the same name). --all pushes every branch; --all-due
-pushes every branch of every registered repository (for a timer or cron job).`,
+pushes every branch of every registered repository (for a timer or cron job).
+
+If the remote branch has commits yours does not (a teammate pushed, or you
+amended or rebased pushed commits), gitdrop asks what to do: put yours on top
+(--rebase, keeping your times), merge theirs in (--merge), keep theirs
+(--keep-remote; yours are saved under refs/gitdrop/kept/), or overwrite theirs
+(--force-with-lease). Without a terminal it refuses unless one is given. A
+push the remote rejects is followed by a fetch, so a change made there since
+the last fetch is caught the same way.`,
 		Args: usageArgs(cobra.MaximumNArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if f.force {
 				return WithHint(SafetyError("plain --force is refused: it can overwrite work on the remote"),
 					"use --force-with-lease (safe after an amend or rebase), or `gitdrop git push --force` for plain Git")
+			}
+			for _, c := range []struct {
+				on     bool
+				choice divergeChoice
+			}{{rebase, divergeRebase}, {merge, divergeMerge}, {keepRemote, divergeKeepRemote}, {f.lease != "", divergeOverwrite}} {
+				if !c.on {
+					continue
+				}
+				if f.onDiverge != "" {
+					return UsageError("choose one of --rebase, --merge, --keep-remote and --force-with-lease")
+				}
+				f.onDiverge = c.choice
+			}
+			if f.onDiverge == divergeOverwrite {
+				f.onDiverge = "" // --force-with-lease overwrites on its own
 			}
 			if f.allDue {
 				if len(args) > 0 || f.all {
@@ -93,6 +123,9 @@ pushes every branch of every registered repository (for a timer or cron job).`,
 	fl.StringVar(&f.lease, "force-with-lease", "", "pass --force-with-lease[=<ref>[:<expect>]] to git push")
 	fl.Lookup("force-with-lease").NoOptDefVal = leaseBare
 	fl.StringArrayVarP(&f.pushOptions, "push-option", "o", nil, "pass a push option to the remote")
+	fl.BoolVar(&rebase, "rebase", false, "if the remote has commits yours lacks, put yours on top (keeping their times)")
+	fl.BoolVar(&merge, "merge", false, "if the remote has commits yours lacks, merge them in")
+	fl.BoolVar(&keepRemote, "keep-remote", false, "if the remote has commits yours lacks, take the remote's (yours are saved)")
 	fl.BoolVarP(&f.force, "force", "f", false, "refused: use --force-with-lease")
 	fl.Lookup("force").Hidden = true
 	return cmd
@@ -171,23 +204,30 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 	}
 	waiting := l.Waiting()
 	target, n := l.PushTarget()
+	if target == "" && l.Diverged() && remote == l.Remote && !f.retried {
+		return resolveDiverged(s, l, remote, dest, f)
+	}
 	if target == "" && l.Diverged() {
 		return 1, WithHint(SafetyError(fmt.Sprintf("%s: %s/%s has commits that %s does not; nothing pushed",
-			l.Branch.Name, remote, trimHeads(dest), l.Branch.Name)),
-			"bring them in with `gitdrop pull` (a merge) or `gitdrop pull --rebase`; if you rewrote pushed commits (amend, rebase), push with --force-with-lease")
+			l.Branch.Name, remote, trimHeads(dest), l.Branch.Name)), divergeHint)
 	}
 	if target == "" {
 		if len(waiting) == 0 {
 			fmt.Fprintf(out, "%s: nothing to push\n", l.Branch.Name)
 		} else {
-			fmt.Fprintf(out, "%s: nothing ready yet; %s, next at %s\n", l.Branch.Name, plural(len(waiting), "commit waits", "commits wait"), fmtTime(l.NextAt()))
+			fmt.Fprintf(out, "%s: nothing ready yet; %s, next at %s\n", l.Branch.Name, plural(len(waiting), "commit waits", "commits wait"), s.fmtTime(l.NextAt()))
 		}
 		return 0, nil
 	}
-	args := append(append([]string{"push"}, f.gitArgs()...), remote, target+":"+dest)
+	// Git's advice after a rejection says "git pull"; gitdrop explains
+	// the situation itself below.
+	args := append(append([]string{"-c", "advice.pushUpdateRejected=false", "push"}, f.gitArgs()...), remote, target+":"+dest)
 	code, err := s.rawRun(nil, args...)
-	if err != nil || code != 0 {
+	if err != nil {
 		return code, err
+	}
+	if code != 0 {
+		return s.afterRejection(l, remote, f, code)
 	}
 	if f.setUpstream && l.Branch.TrackingRef == "" && !f.dryRun {
 		_, err := s.opts.Git.Run(s.ctx, s.repo.Root, "branch", "--set-upstream-to="+remote+"/"+trimHeads(dest), l.Branch.Name)
@@ -201,7 +241,7 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 	}
 	msg := fmt.Sprintf("%s: %s %s to %s/%s", l.Branch.Name, verb, plural(n, "commit", "commits"), remote, trimHeads(dest))
 	if len(waiting) > 0 {
-		msg += fmt.Sprintf("; %s, next at %s", plural(len(waiting), "commit waits", "commits wait"), fmtTime(l.NextAt()))
+		msg += fmt.Sprintf("; %s, next at %s", plural(len(waiting), "commit waits", "commits wait"), s.fmtTime(l.NextAt()))
 	}
 	fmt.Fprintln(out, msg)
 	return 0, nil
@@ -314,12 +354,35 @@ func prePush(opts Options, remote string, in io.Reader) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "refusing to push %s scheduled for later:", plural(len(late), "commit", "commits"))
 	earliest := late[0].Latest()
+	zone := zoneOf(opts)
 	for _, c := range late {
-		fmt.Fprintf(&b, "\n  %s  %-22s %s", short(c.ID), fmtTime(c.Latest()), c.Subject)
+		fmt.Fprintf(&b, "\n  %s  %-22s %s", short(c.ID), fmtTime(c.Latest(), zone), c.Subject)
 		if c.Latest().Before(earliest) {
 			earliest = c.Latest()
 		}
 	}
 	return WithHint(SafetyError(b.String()),
-		fmt.Sprintf("`gitdrop push` sends only what is due; the earliest of these is due at %s", fmtTime(earliest)))
+		fmt.Sprintf("`gitdrop push` sends only what is due; the earliest of these is due at %s", fmtTime(earliest, zone)))
+}
+
+// afterRejection runs after git push exited with code. It fetches the
+// remote, and if the branch turns out to have diverged (someone pushed since
+// the last fetch), handles it as push would have; otherwise code stands.
+func (s *session) afterRejection(l queue.Lane, remote string, f pushFlags, code int) (int, error) {
+	if f.retried || f.lease != "" || f.dryRun || l.RemoteRef == "" || remote != l.Remote {
+		return code, nil
+	}
+	if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "fetch", "-q", remote); err != nil {
+		return code, nil // offline or no access: Git's own message stands
+	}
+	snap, _, err := s.sync()
+	if err != nil {
+		return code, err
+	}
+	nl, ok := snap.Lane(l.Branch.Name)
+	if !ok || !nl.Diverged() {
+		return code, nil
+	}
+	fmt.Fprintf(s.opts.Err, "gitdrop: %s/%s changed since the last fetch\n", remote, trimHeads(l.RemoteRef))
+	return resolveDiverged(s, nl, remote, l.RemoteRef, f)
 }

@@ -1,0 +1,157 @@
+# When the remote branch has commits yours does not, gitdrop push asks what to
+# do: put yours on top (--rebase, keeping their times), merge theirs in
+# (--merge), keep theirs (--keep-remote, yours saved under refs/gitdrop/kept/),
+# or overwrite theirs (--force-with-lease). Without a terminal it refuses
+# unless told. A rejected push is followed by a fetch, so a change made on the
+# remote since the last fetch is caught the same way.
+
+env GITDROP_NOW=2026-12-22T10:00:00Z
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin ../remote.git
+exec git push -q -u origin main
+exec gitdrop limit 5
+cd ..
+exec git clone -q remote.git mate
+cd mate
+
+# The teammate pushes; you commit without fetching.
+env GIT_AUTHOR_EMAIL=mate@example.com
+edit m.txt one
+exec git add m.txt
+gitat 2026-12-22T09:30:00Z commit -qm mate1
+exec git push -q origin main
+cd ../repo
+env GIT_AUTHOR_EMAIL=dev@example.com
+edit a.txt 1
+exec gitdrop commit -qam c1
+env GITDROP_NOW=2026-12-22T10:05:00Z
+
+# The push is rejected; gitdrop fetches and explains instead of Git's advice.
+! exec gitdrop push
+stderr 'rejected'
+! stderr 'git pull'
+stderr 'gitdrop: origin/main changed since the last fetch'
+stderr 'main: origin/main has commits that main does not; nothing pushed'
+stderr 'hint: choose how: `gitdrop push --rebase`'
+
+# A dry run says what it would do and changes nothing.
+exec git rev-parse HEAD
+cp stdout $WORK/before
+exec gitdrop push --dry-run --rebase
+stdout 'main: would rebase'
+exec git rev-parse HEAD
+cmp stdout $WORK/before
+
+! exec gitdrop push --rebase --merge
+stderr 'choose one of'
+
+# --rebase: yours go on top and keep their times; then they are pushed.
+exec gitdrop push --rebase
+stdout 'main: pushed 1 commit to origin/main'
+exec git log --format=%s origin/main
+cmp stdout $WORK/after-rebase
+exec git log -1 --format='%aI %cI' origin/main
+stdout '^2026-12-22T10:00:00Z 2026-12-22T10:00:00Z$'
+
+# --merge: a merge commit dated after both sides; it is not counted.
+cd ../mate
+env GIT_AUTHOR_EMAIL=mate@example.com
+exec git pull -q --no-rebase
+edit m.txt two
+exec git add m.txt
+gitat 2026-12-22T10:06:00Z commit -qm mate2
+exec git push -q origin main
+cd ../repo
+env GIT_AUTHOR_EMAIL=dev@example.com
+edit a.txt 2
+exec gitdrop commit -qam c2
+env GITDROP_NOW=2026-12-22T10:10:00Z
+exec git fetch -q
+! exec gitdrop push
+stderr 'has commits that main does not'
+exec gitdrop push --merge
+stdout 'main: pushed 2 commits to origin/main'
+exec git log -1 --format=%s origin/main
+stdout '^Merge remote-tracking branch .origin/main.$'
+exec gitdrop limit
+stdout 'Today 2026-12-22 \(UTC\): 2 counted'
+
+# --keep-remote: yours are saved under refs/gitdrop/kept/ and the branch
+# takes the remote's commits.
+cd ../mate
+env GIT_AUTHOR_EMAIL=mate@example.com
+exec git pull -q --no-rebase
+edit m.txt three
+exec git add m.txt
+gitat 2026-12-22T10:11:00Z commit -qm mate3
+exec git push -q origin main
+cd ../repo
+env GIT_AUTHOR_EMAIL=dev@example.com
+edit a.txt 3
+exec gitdrop commit -qam c3
+env GITDROP_NOW=2026-12-22T10:15:00Z
+exec git fetch -q
+exec gitdrop push --keep-remote
+stdout 'main: now matches origin/main; your 1 commit is saved as refs/gitdrop/kept/main-20261222-101500'
+stdout 'main: nothing to push'
+exec git log -1 --format=%s
+stdout '^mate3$'
+exec git log -1 --format=%s refs/gitdrop/kept/main-20261222-101500
+stdout '^c3$'
+exec gitdrop limit
+stdout 'Today 2026-12-22 \(UTC\): 2 counted'
+
+# At a terminal gitdrop shows both sides and asks. s skips.
+env TEST_TTY=1
+cd ../mate
+env GIT_AUTHOR_EMAIL=mate@example.com
+exec git pull -q --no-rebase
+edit m.txt four
+exec git add m.txt
+gitat 2026-12-22T10:16:00Z commit -qm mate4
+exec git push -q origin main
+cd ../repo
+env GIT_AUTHOR_EMAIL=dev@example.com
+edit a.txt 4
+exec gitdrop commit -qam c4
+env GITDROP_NOW=2026-12-22T10:20:00Z
+exec git fetch -q
+stdin $WORK/answer-s
+exec gitdrop push
+stderr 'gitdrop: origin/main has 1 commit that main does not:'
+stderr '[0-9a-f]{7}  2026-12-22 10:16 UTC  mate@example.com  mate4'
+stderr 'and main has 1 commit to push \(0 not due yet\)'
+stderr 'Choose \[r/m/k/o/s\]'
+stdout 'main: skipped; nothing pushed'
+
+# o overwrites theirs: the remote now has yours and not mate4.
+stdin $WORK/answer-o
+exec gitdrop push
+stdout 'main: pushed 1 commit to origin/main'
+exec git log -2 --format=%s origin/main
+cmp stdout $WORK/after-overwrite
+env TEST_TTY=
+
+# Amending a commit that is already pushed warns that it will need a lease.
+edit a.txt 5
+exec git add a.txt
+exec gitdrop commit -q --amend --no-edit
+stderr 'HEAD is already on origin/main; the amend rewrites a pushed commit'
+
+-- after-rebase --
+c1
+mate1
+base
+-- after-overwrite --
+c4
+mate3
+-- answer-s --
+s
+-- answer-o --
+o

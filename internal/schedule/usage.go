@@ -2,16 +2,17 @@ package schedule
 
 import "time"
 
-// DailyUsage returns repositoryID's cap consumption on the UTC calendar day
-// containing date. Reserved, committed and recovery-required entries count;
-// canceled and forced entries do not. Times are normalized to UTC, so
-// 23:59:59.999999999 belongs to its day and 00:00:00 to the next. Items with a
-// zero ScheduledAt cannot be placed on a day and are ignored.
+// DailyUsage returns repositoryID's cap consumption on the calendar date that
+// date shows in its own location. Reserved, committed and recovery-required
+// entries count; canceled and forced entries do not. Each item falls on the
+// date its ScheduledAt shows in its own location, so 23:59:59.999999999
+// belongs to its day and 00:00:00 to the next. Items with a zero ScheduledAt
+// cannot be placed on a day and are ignored.
 func DailyUsage(items []LedgerItem, repositoryID string, date time.Time, limit int) Usage {
-	d := dayStart(date)
+	d := civil(date)
 	count := 0
 	for _, it := range items {
-		if countsTowardCap(it, repositoryID) && dayStart(it.ScheduledAt).Equal(d) {
+		if countsTowardCap(it, repositoryID) && civil(it.ScheduledAt).Equal(d) {
 			count++
 		}
 	}
@@ -30,34 +31,35 @@ func countsTowardCap(it LedgerItem, repositoryID string) bool {
 	return it.RepositoryID == repositoryID && !it.Force && !it.ScheduledAt.IsZero() && it.Status.consumesCapacity()
 }
 
-// occupancy indexes one repository's ledger by UTC day for repeated lookups.
+// occupancy indexes one repository's ledger by calendar date for repeated
+// lookups.
 type occupancy struct {
-	counts map[time.Time]int      // non-forced active entries per day
-	used   map[time.Time]struct{} // every occupied second (forced included)
+	counts map[time.Time]int  // non-forced active entries per date
+	used   map[int64]struct{} // every occupied second, as Unix time (forced included)
 }
 
 func newOccupancy(items []LedgerItem, repositoryID string) occupancy {
-	o := occupancy{counts: map[time.Time]int{}, used: map[time.Time]struct{}{}}
+	o := occupancy{counts: map[time.Time]int{}, used: map[int64]struct{}{}}
 	for _, it := range items {
 		if it.RepositoryID != repositoryID || it.ScheduledAt.IsZero() || !it.Status.consumesCapacity() {
 			continue
 		}
-		o.used[it.ScheduledAt.UTC().Truncate(time.Second)] = struct{}{}
+		o.used[it.ScheduledAt.Unix()] = struct{}{}
 		if !it.Force {
-			o.counts[dayStart(it.ScheduledAt)]++
+			o.counts[civil(it.ScheduledAt)]++
 		}
 	}
 	return o
 }
 
-func (o occupancy) count(d time.Time) int { return o.counts[dayStart(d)] }
+func (o occupancy) count(d time.Time) int { return o.counts[civil(d)] }
 
 // free returns the first second at or after t that no entry occupies, so no
 // two commits in a repository get the same author second (it is how a commit
 // is found again after a crash).
 func (o occupancy) free(t time.Time) time.Time {
 	for {
-		if _, taken := o.used[t]; !taken {
+		if _, taken := o.used[t.Unix()]; !taken {
 			return t
 		}
 		t = t.Add(time.Second)

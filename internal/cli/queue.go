@@ -49,7 +49,7 @@ on the remote, oldest first, with the time each may leave.
 				enc.SetIndent("", "  ")
 				return enc.Encode(view)
 			}
-			printQueue(cmd.OutOrStdout(), view)
+			printQueue(cmd.OutOrStdout(), view, s.zone)
 			return nil
 		},
 	}
@@ -62,6 +62,7 @@ type queueView struct {
 	Repository   string      `json:"repository"`
 	ID           string      `json:"id"`
 	Now          time.Time   `json:"now"`
+	Timezone     string      `json:"timezone"` // the zone "today" is in
 	Today        usageView   `json:"today"`
 	Lanes        []laneView  `json:"lanes"`
 	Reservations []entryView `json:"reservations"`
@@ -110,7 +111,7 @@ type entryView struct {
 
 func buildQueueView(s *session, snap queue.Snapshot, q state.Queue, today schedule.Usage, all bool) queueView {
 	v := queueView{
-		Repository: s.repo.Root, ID: s.id, Now: s.now,
+		Repository: s.repo.Root, ID: s.id, Now: s.now, Timezone: s.zone.String(),
 		Today: usageView{Date: today.Date.Format("2006-01-02"), Count: today.Count, Limit: today.Limit, Remaining: today.Remaining},
 		Lanes: []laneView{}, Reservations: []entryView{},
 	}
@@ -161,8 +162,8 @@ func status(c queue.LaneCommit) string {
 	}
 }
 
-func printQueue(w io.Writer, v queueView) {
-	fmt.Fprintf(w, "Today %s (UTC): %d of %d counted, %d left\n", v.Today.Date, v.Today.Count, v.Today.Limit, v.Today.Remaining)
+func printQueue(w io.Writer, v queueView, loc *time.Location) {
+	fmt.Fprintf(w, "Today %s (%s): %d of %d counted, %d left\n", v.Today.Date, loc, v.Today.Count, v.Today.Limit, v.Today.Remaining)
 	if len(v.Lanes) == 0 {
 		fmt.Fprintln(w, "\nNothing outgoing: every branch is on its remote.")
 	}
@@ -187,11 +188,11 @@ func printQueue(w io.Writer, v queueView) {
 			if kind == "" {
 				kind = "-"
 			}
-			fmt.Fprintf(w, "  %-5s %s  %-23s %-8s %-11s %s\n", seq, short(c.ID), fmtTime(c.ScheduledAt), c.Status, kind, c.Subject)
+			fmt.Fprintf(w, "  %-5s %s  %-23s %-8s %-11s %s\n", seq, short(c.ID), fmtTime(c.ScheduledAt, loc), c.Status, kind, c.Subject)
 		}
 	}
 	for _, r := range v.Reservations {
-		fmt.Fprintf(w, "\nReserved: #%d for %s (process %d)\n", r.Seq, fmtTime(r.ScheduledAt), r.PID)
+		fmt.Fprintf(w, "\nReserved: #%d for %s (process %d)\n", r.Seq, fmtTime(r.ScheduledAt, loc), r.PID)
 	}
 }
 
@@ -233,14 +234,14 @@ current branch would get, without changing anything.`,
 			}
 			floor := s.floorAfter("HEAD")
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "Next %s on %s (limit %d a day, UTC):\n", plural(n, "commit", "commits"), s.repo.Branch, s.limit())
+			fmt.Fprintf(w, "Next %s on %s (limit %d a day, %s):\n", plural(n, "commit", "commits"), s.repo.Branch, s.limit(), s.zone)
 			for i := 1; i <= n; i++ {
 				req := schedule.CommitRequest{RepositoryID: s.id, Now: s.now, NotBefore: floor}
 				a, err := schedule.Allocate(req, items, s.policy())
 				if err != nil {
 					return scheduleError(err)
 				}
-				fmt.Fprintf(w, "  %2d. %-23s %s\n", i, fmtTime(a.ScheduledAt), describe(a, scheduled{req: req}))
+				fmt.Fprintf(w, "  %2d. %-23s %s\n", i, s.fmtTime(a.ScheduledAt), s.describe(a, scheduled{req: req}))
 				items = append(items, schedule.LedgerItem{RepositoryID: s.id, ScheduledAt: a.ScheduledAt, Status: schedule.StatusReserved})
 				floor = a.ScheduledAt.Add(time.Second)
 			}

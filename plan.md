@@ -73,19 +73,30 @@ Planting a bug in the pre-push hook, and separately one in the allocator, made e
 17. **Recursion guard.** `GITDROP_DEPTH` is passed to every Git gitdrop runs. At depth 8, gitdrop stops with an error, and it refuses to start if the `git` on PATH is gitdrop itself.
 18. **Nothing to commit.** A plain commit with nothing staged (or, with `-a`, nothing changed) goes straight to Git for its message. gitdrop neither prompts for a date nor holds a slot. With pathspecs or `-p`, only Git can tell, so it is left to Git.
 
+### Time zones (2026-12-23)
+
+19. **Days in one configured zone; commits on the date they show.** Built as Collision resolution 3 decided. GitHub's docs confirm that the contribution graph places a commit by the time zone stored in its timestamp. The zone is global (`gitdrop limit --timezone NAME`), not per repository: a day should mean the same thing everywhere you work. Default UTC. `setup` names the system zone when it differs; it does not prompt.
+20. **Times show the offset, not the abbreviation.** `2026-12-23 02:00 +0530` instead of `02:00 IST (+0530)`, so the queue's columns stay aligned; headers and prompts name the zone (`Today 2026-12-23 (Asia/Kolkata)`). UTC keeps the `UTC` suffix.
+21. **`limit --timezone` saves without asking first.** It prints today's count in the new zone right after saving, and switching back is one command, so a confirmation step adds nothing. (Deviation from "shows ... before saving".)
+
+### Remote changes (2026-12-23)
+
+22. **A diverged branch asks which version wins.** These are the user's three versions, plus a merge. Rebase is "gitdrop's version": yours on top with their scheduled times. Keep-remote is "the cloud version". Overwrite (`--force-with-lease`) is "the local Git version". Merge keeps both, but its commit waits for your newest commit. At a terminal `push` lists the remote's commits and asks r/m/k/o/s. Elsewhere it refuses and names `--rebase`, `--merge`, `--keep-remote` and `--force-with-lease`, so a timer never rewrites anything on its own. Rebase and merge need the branch checked out. Keep-remote works on any branch.
+23. **Kept commits live under `refs/gitdrop/kept/`, not a branch.** A backup branch would be counted, listed as a lane and pushed by `--all`. A ref outside `refs/heads` is safe from garbage collection and does none of that. The commits stop counting once they are no longer on a branch, as with a reset.
+24. **A rejected push fetches.** `push` does not fetch first, which would cost a round trip every time. When Git rejects a push, gitdrop fetches that remote. If the branch now turns out to have diverged, it handles that as above. Git's own "git pull" advice is switched off for gitdrop's pushes (`advice.pushUpdateRejected=false`).
+25. **Amending a pushed commit warns.** It is allowed, as in Git, but the warning names `--force-with-lease` before the surprise.
+
 ### Not built as planned (deviations)
 
 - **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check. (Liveness is a file lock now; see decision 16.)
 - **Old entries.** Dropped entries are marked automatically, and finished entries beyond the newest 1000 are pruned. `doctor` does not offer cleanup.
 - **Missing tooling:** no `queue --explain` and no multi-process commit test. (The recursion guard and the random-history test now exist.)
-- **Days are UTC.** Zone-true days (Task 4.4) are not built.
 - **Global setup and the timer:** there is no `setup --global` and no systemd timer. Global state is created on first use. `push --all-due` does exist.
 - **Hook ownership** is by marker only: no hash, no backups and no `--force-hooks`. `uninstall --purge` removes this repository's state without a confirmation prompt.
 - **Read-only commands write state.** `queue`, `plan`, `limit` and `doctor` refresh the queue file (reconcile it with Git) and register the repository on first use. They never change Git.
 
 ### Known limits (also in TESTING.md)
 
-- Days are UTC (Task 4.4).
 - A squash-merged pull request's commits count twice until its branch is deleted (`gitdrop pr merge N --squash -d` avoids it).
 - A rebase keeps each commit's time, so a rebased commit can be dated before its new parent. It still leaves only together with that parent.
 - In a repository without a remote, entries older than a branch's 50 newest commits are marked dropped.
@@ -352,7 +363,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [x] Use Linux XDG config/state conventions with a home-directory fallback; avoid hard-coding a username or project path.
 - [x] Define `GITDROP_CONFIG` and `GITDROP_STATE` overrides; reject empty/relative overrides if they make state identity ambiguous.
 - [x] Define `Config{SchemaVersion int, DailyLimit int, Timezone string}` and default to schema 1, daily limit 20, timezone `UTC`. Per-repository overrides live in the same file under `repositories`, keyed by canonical repo root.
-- [x] Validate positive daily limit, supported schema version, required UTC timezone, and unknown/missing fields according to the documented forward-compatibility policy.
+- [x] Validate positive daily limit, supported schema version, a known IANA timezone (UTC only until Task 4.4), and unknown/missing fields according to the documented forward-compatibility policy.
 - [x] Define config precedence (defaults < global < repository < flags) with each repository starting at the global default of 20.
 - [x] Test XDG values, home fallback, explicit overrides, missing config defaults, malformed JSON, unsupported schema, invalid cap, and relative paths.
 
@@ -466,12 +477,12 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 **Files:** Modify `internal/schedule/*`, `internal/config/config.go`, and their tests. Add the counting query to `internal/git`.
 
-- [ ] `config.Timezone` accepts any IANA name loadable by `time.LoadLocation` (default `UTC`). Validation rejects unknown names.
-- [ ] Allocation takes a `*time.Location`. "Today", day starts and overflow slots are computed in wall-clock time in that zone, not with `Truncate`. DST: skip slots that do not exist, refuse an explicit time that does not exist, and take the earlier instant for an ambiguous one. Uniqueness of slots is checked by instant.
-- [ ] Usage buckets each counted commit by the offset stored in the commit, and the ledger's reservations by the configured zone.
+- [x] `config.Timezone` accepts any IANA name loadable by `time.LoadLocation` (default `UTC`). Validation rejects unknown names. (As built: `Local` and the empty name are refused too, and the zone database is built into the binary with `time/tzdata`.)
+- [x] Allocation takes a `*time.Location`. "Today", day starts and overflow slots are computed in wall-clock time in that zone, not with `Truncate`. DST: skip slots that do not exist, refuse an explicit time that does not exist, and take the earlier instant for an ambiguous one. Uniqueness of slots is checked by instant.
+- [x] Usage buckets each counted commit by the offset stored in the commit, and the ledger's reservations by the configured zone. (As built: a commit only the queue remembers, outside the log window, is also bucketed by the configured zone; the queue keeps no offset.)
 - [x] Counting key `(email, author timestamp, subject)` for deduplication and force marks; never give the same second twice in a repository. (As built: an explicit `--at` time is used exactly, even if taken.)
-- [x] Git query: `log --since=<local midnight - 2 days> --branches --remotes HEAD --no-merges` with `%H %aE %at %ad(offset) %s`, NUL-delimited. (As built: from UTC midnight until zone-true days land.)
-- [ ] Tests: a +0530 user at 02:00 local; a commit carrying +0000 next to configured Asia/Kolkata; a rebased branch beside a stale remote copy counts once; `rebase --ignore-date` commits count separately; DST gap and overlap in America/New_York; changing the zone does not move past commits.
+- [x] Git query: `log --since=<local midnight - 2 days> --branches --remotes HEAD --no-merges` with `%H %aE %at %ad(offset) %s`, NUL-delimited. (As built: `--since-as-filter` from UTC midnight minus 2 days, which covers today in every zone from -12 to +14.)
+- [x] Tests: a +0530 user at 02:00 local; a commit carrying +0000 next to configured Asia/Kolkata; a rebased branch beside a stale remote copy counts once; `rebase --ignore-date` commits count separately; DST gap and overlap in America/New_York; changing the zone does not move past commits. (As built: `internal/schedule/zone_test.go`, `testdata/script/timezone.txtar`, and the random-history test picks a zone for gitdrop and another for plain commits on every seed.)
 
 **Acceptance for milestone:** All allocation rules are written in tests and README; the scheduler cannot directly mutate Git or state.
 
@@ -711,7 +722,7 @@ The MVP passes every other Git command through unchanged. These tasks add time h
 - [x] `cherry-pick` and `revert`: allocate dates like `commit` where Git lets us set them (single commit via `GIT_COMMITTER_DATE`/`--date`); decide how to handle ranges. (Status decision 4.)
 - [x] `merge` and `pull` (merge commits are not counted today): decide whether merge commits need a date at all. (Status decision 4: dated after both sides, never counted.)
 - [ ] `stash`, `am`, `commit-tree`: decide whether they need handling or stay pass-through.
-- [ ] Remote conflicts: when the remote has changes gitdrop does not have, stop and ask which to keep (remote, local Git, or gitdrop's version), then resolve explicitly.
+- [x] Remote conflicts: when the remote has changes gitdrop does not have, stop and ask which to keep (remote, local Git, or gitdrop's version), then resolve explicitly. (Status decision 22.)
 - [ ] `gitdrop push --all-due` and the systemd user timer for catch-up (see "Running when the computer is off"). (`--all-due` is built; the timer is not.)
 - [ ] Opt-in push relay: a local bare repository set as `pushurl`, whose `pre-receive` hook forwards each push to the real remote synchronously and accepts only if the remote accepted (collision 8).
 - [x] Local pull requests: `gitdrop pr` (Status decision 7), added at the user's request on 2026-12-22.

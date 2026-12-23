@@ -594,3 +594,6 @@ func TestNoTwoCommitsShareASecond(t *testing.T) {
 		t.Errorf("today requested: %+v, %v", a, err)
 	}
 }
+
+// dayStart is the UTC date of t, for tests that work in UTC.
+func dayStart(t time.Time) time.Time { return civil(t.UTC()) }

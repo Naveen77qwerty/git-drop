@@ -85,7 +85,9 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		{"zero schema", `{"schema_version":0}`, "schema"},
 		{"zero limit", `{"schema_version":1,"daily_limit":0}`, "daily_limit"},
 		{"negative limit", `{"schema_version":1,"daily_limit":-3}`, "daily_limit"},
-		{"non-utc timezone", `{"schema_version":1,"timezone":"Asia/Kolkata"}`, "timezone"},
+		{"unknown timezone", `{"schema_version":1,"timezone":"Mars/Olympus"}`, "timezone"},
+		{"local timezone", `{"schema_version":1,"timezone":"Local"}`, "timezone"},
+		{"empty timezone", `{"schema_version":1,"timezone":""}`, "timezone"},
 		{"path as repo key", `{"schema_version":1,"repositories":{"/work/app":{"daily_limit":2}}}`, "repository id"},
 		{"bad repo limit", `{"schema_version":1,"repositories":{"0123456789abcdef":{"daily_limit":0}}}`, "daily_limit"},
 	}
@@ -168,5 +170,19 @@ func TestSaveRoundTripsAndIsPrivate(t *testing.T) {
 	cfg.DailyLimit = 0
 	if err := Save(p, cfg); err == nil {
 		t.Error("an invalid config must not be saved")
+	}
+}
+
+func TestLoadAcceptsIANATimezones(t *testing.T) {
+	for _, name := range []string{"UTC", "Asia/Kolkata", "America/New_York", "Pacific/Chatham"} {
+		p := pathsIn(t)
+		writeConfig(t, p, `{"schema_version":1,"timezone":"`+name+`"}`)
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := cfg.Location().String(); got != name {
+			t.Errorf("Location() = %s, want %s", got, name)
+		}
 	}
 }

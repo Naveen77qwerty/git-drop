@@ -241,13 +241,13 @@ func newPRView(opts Options) *cobra.Command {
 
 func printPR(w io.Writer, s *session, pr state.PR) {
 	fmt.Fprintf(w, "#%d %s\n", pr.Number, pr.Title)
-	fmt.Fprintf(w, "%s: %s -> %s, opened by %s on %s\n", pr.State, pr.Head, pr.Base, pr.Author, fmtTime(pr.CreatedAt))
+	fmt.Fprintf(w, "%s: %s -> %s, opened by %s on %s\n", pr.State, pr.Head, pr.Base, pr.Author, s.fmtTime(pr.CreatedAt))
 	if pr.Body != "" {
 		fmt.Fprintf(w, "\n%s\n", pr.Body)
 	}
 	switch pr.State {
 	case state.PRMerged:
-		fmt.Fprintf(w, "\nMerged into %s on %s as %s (%s)\n", pr.Base, fmtTime(*pr.MergedAt), short(pr.MergeCommit), pr.MergeMethod)
+		fmt.Fprintf(w, "\nMerged into %s on %s as %s (%s)\n", pr.Base, s.fmtTime(*pr.MergedAt), short(pr.MergeCommit), pr.MergeMethod)
 	case state.PROpen:
 		ahead, behind, err := aheadBehind(s, pr.Base, pr.Head)
 		if err != nil {
@@ -265,7 +265,7 @@ func printPR(w io.Writer, s *session, pr state.PR) {
 		if commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, "--topo-order", "--reverse", pr.Head, "--not", pr.Base); err == nil {
 			fmt.Fprintln(w, "\nCommits:")
 			for _, c := range commits {
-				fmt.Fprintf(w, "  %s  %-22s %s\n", short(c.ID), fmtTime(c.Latest()), c.Subject)
+				fmt.Fprintf(w, "  %s  %-22s %s\n", short(c.ID), s.fmtTime(c.Latest()), c.Subject)
 			}
 		}
 		if res, err := s.opts.Git.Run(s.ctx, s.repo.Root, "diff", "--stat", pr.Base+"..."+pr.Head); err == nil && len(res.Stdout) > 0 {
@@ -275,7 +275,7 @@ func printPR(w io.Writer, s *session, pr state.PR) {
 	if len(pr.Comments) > 0 {
 		fmt.Fprintln(w, "\nComments:")
 		for _, c := range pr.Comments {
-			fmt.Fprintf(w, "  %s on %s:\n", c.Author, fmtTime(c.At))
+			fmt.Fprintf(w, "  %s on %s:\n", c.Author, s.fmtTime(c.At))
 			for _, line := range strings.Split(c.Body, "\n") {
 				fmt.Fprintf(w, "    %s\n", line)
 			}

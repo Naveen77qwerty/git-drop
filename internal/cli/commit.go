@@ -90,6 +90,9 @@ func runCommit(cmd *cobra.Command, opts Options, args []string, force bool) erro
 	if err := commitState(s.repo, p); err != nil {
 		return err
 	}
+	if p.Amend {
+		warnRewritingPushed(s)
+	}
 
 	switch {
 	case p.Amend && p.Date == nil:
@@ -296,7 +299,7 @@ func scheduledCommit(s *session, sc scheduled) error {
 		return err
 	}
 	if final.State == state.EntryQueued {
-		fmt.Fprintf(s.opts.Err, "gitdrop: #%d queued for %s (%s)\n", final.Seq, fmtTime(final.ScheduledAt), describe(alloc, sc))
+		fmt.Fprintf(s.opts.Err, "gitdrop: #%d queued for %s (%s)\n", final.Seq, s.fmtTime(final.ScheduledAt), s.describe(alloc, sc))
 	}
 	return ExitStatus(code)
 }
@@ -319,7 +322,7 @@ func findSeq(q state.Queue, seq int64) int {
 	return -1
 }
 
-func describe(a schedule.Allocation, sc scheduled) string {
+func (s *session) describe(a schedule.Allocation, sc scheduled) string {
 	u := a.Usage
 	day := u.Date.Format("2006-01-02")
 	switch {
@@ -331,8 +334,8 @@ func describe(a schedule.Allocation, sc scheduled) string {
 		return "forced: does not count"
 	case a.Reason == schedule.ReasonOverflow:
 		full := "today is full"
-		if first := later(sc.req.Now, sc.req.NotBefore); !sameDay(first, sc.req.Now) {
-			full = first.UTC().Format("2006-01-02") + " is full"
+		if first := later(sc.req.Now, sc.req.NotBefore); !sameDay(first, sc.req.Now, s.zone) {
+			full = first.In(s.zone).Format("2006-01-02") + " is full"
 		}
 		return fmt.Sprintf("%s; %d of %d on %s", full, u.Count, u.Limit, day)
 	case a.Reason == schedule.ReasonAfterParent:
@@ -348,7 +351,8 @@ func scheduleError(err error) error {
 	switch {
 	case errors.As(err, &full):
 		return WithHint(SafetyError(err.Error()), "pick another date, or use `gitdrop force` to go over the limit")
-	case errors.Is(err, schedule.ErrPast), errors.Is(err, schedule.ErrBeforeParent), errors.Is(err, schedule.ErrNoSlot):
+	case errors.Is(err, schedule.ErrPast), errors.Is(err, schedule.ErrBeforeParent), errors.Is(err, schedule.ErrNoSlot),
+		errors.Is(err, schedule.ErrNoSuchTime):
 		return UnsupportedError(err.Error())
 	default:
 		return StateError("cannot schedule the commit", err)
@@ -360,17 +364,17 @@ func scheduleError(err error) error {
 func (s *session) askDate(req *schedule.CommitRequest, proposed schedule.Allocation) error {
 	if !proposed.ScheduledAt.IsZero() && req.Date == nil {
 		limit := plural(proposed.Usage.Limit, "commit", "commits")
-		if first := later(s.now, req.NotBefore); sameDay(first, s.now) {
-			fmt.Fprintf(s.opts.Err, "gitdrop: today (%s UTC) has reached its limit of %s.\n", s.now.Format("2006-01-02"), limit)
+		if first := later(s.now, req.NotBefore); sameDay(first, s.now, s.zone) {
+			fmt.Fprintf(s.opts.Err, "gitdrop: today (%s %s) has reached its limit of %s.\n", s.now.Format("2006-01-02"), s.zone, limit)
 		} else {
-			fmt.Fprintf(s.opts.Err, "gitdrop: %s (UTC), the day of the commit this builds on, has reached its limit of %s.\n", first.Format("2006-01-02"), limit)
+			fmt.Fprintf(s.opts.Err, "gitdrop: %s (%s), the day of the commit this builds on, has reached its limit of %s.\n", first.In(s.zone).Format("2006-01-02"), s.zone, limit)
 		}
 	}
 	if s.reader == nil {
 		s.reader = bufio.NewReader(s.opts.In)
 	}
 	for {
-		fmt.Fprintf(s.opts.Err, "Schedule for %s? [Enter = yes, YYYY-MM-DD [HH:MM] = another time, q = cancel]: ", fmtTime(proposed.ScheduledAt))
+		fmt.Fprintf(s.opts.Err, "Schedule for %s? [Enter = yes, YYYY-MM-DD [HH:MM] = another time, q = cancel]: ", s.fmtTime(proposed.ScheduledAt))
 		line, err := s.reader.ReadString('\n')
 		if err != nil && line == "" {
 			return WithHint(errors.New("no answer: commit canceled"), "give --date YYYY-MM-DD [--at HH:MM] to schedule without a prompt")
@@ -378,8 +382,12 @@ func (s *session) askDate(req *schedule.CommitRequest, proposed schedule.Allocat
 		answer := strings.TrimSpace(line)
 		switch strings.ToLower(answer) {
 		case "":
-			d := proposed.ScheduledAt.UTC().Truncate(24 * time.Hour)
-			at := proposed.ScheduledAt.Sub(d)
+			// The proposed slot as a date and wall-clock time in the zone.
+			local := proposed.ScheduledAt.In(s.zone)
+			y, m, dd := local.Date()
+			h, mi, sec := local.Clock()
+			d := time.Date(y, m, dd, 0, 0, 0, 0, time.UTC)
+			at := time.Duration(h)*time.Hour + time.Duration(mi)*time.Minute + time.Duration(sec)*time.Second
 			req.Date, req.At = &d, &at
 			return nil
 		case "q", "n", "no", "quit", "cancel":
@@ -421,7 +429,7 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 	if err != nil {
 		return GitError("cannot read HEAD", err)
 	}
-	committer := later(old.CommitterDate.UTC(), s.now)
+	committer := later(old.CommitterDate, s.now).In(s.zone)
 	code, err := s.rawRun([]string{"GIT_COMMITTER_DATE=" + git.FormatDate(committer)}, append([]string{"commit"}, p.GitArgs...)...)
 	if err != nil {
 		return err
@@ -458,7 +466,7 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 		return err
 	}
 	if amended != nil {
-		fmt.Fprintf(s.opts.Err, "gitdrop: #%d amended; still queued for %s (author date kept, so the count is unchanged)\n", amended.Seq, fmtTime(amended.ScheduledAt))
+		fmt.Fprintf(s.opts.Err, "gitdrop: #%d amended; still queued for %s (author date kept, so the count is unchanged)\n", amended.Seq, s.fmtTime(amended.ScheduledAt))
 	}
 	return ExitStatus(code)
 }
@@ -500,4 +508,21 @@ func runRecorded(s *session, kind state.EntryKind, reason string, pr int, env []
 		return err
 	}
 	return ExitStatus(code)
+}
+
+// warnRewritingPushed warns before an amend replaces a commit that is
+// already on the branch's upstream: the remote keeps the old one, so the
+// next push has to choose how to reconcile the two.
+func warnRewritingPushed(s *session) {
+	if s.repo.HeadID == "" || s.repo.Branch == "" {
+		return
+	}
+	up, err := s.opts.Git.Run(s.ctx, s.repo.Root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+	if err != nil {
+		return // no upstream
+	}
+	if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "merge-base", "--is-ancestor", "HEAD", "@{upstream}"); err != nil {
+		return // not pushed
+	}
+	fmt.Fprintf(s.opts.Err, "gitdrop: HEAD is already on %s; the amend rewrites a pushed commit, so push it with --force-with-lease\n", strings.TrimSpace(string(up.Stdout)))
 }

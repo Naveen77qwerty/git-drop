@@ -55,6 +55,17 @@ type Repo struct {
 	// ReservationAlive reports whether a reservation's owner is still at
 	// work. Nil judges by its process ID.
 	ReservationAlive func(state.Entry) bool
+	// Location is the configured time zone; nil means UTC. Counted commits
+	// fall on the date their own offset shows; reservations and commits only
+	// the queue remembers fall on the date they show in Location.
+	Location *time.Location
+}
+
+func (r Repo) loc() *time.Location {
+	if r.Location == nil {
+		return time.UTC
+	}
+	return r.Location
 }
 
 func (r Repo) reservationAlive(e state.Entry) bool {

@@ -55,19 +55,20 @@ func TestDailyUsageMidnightBoundaries(t *testing.T) {
 	}
 }
 
-func TestDailyUsageNormalizesToUTC(t *testing.T) {
+func TestDailyUsageUsesEachItemsOwnDate(t *testing.T) {
 	ist := time.FixedZone("IST", 5*3600+30*60)
-	// 2026-12-26 01:00 IST is 2026-12-25 19:30 UTC.
+	// 2026-12-26 01:00 IST is 2026-12-25 19:30 UTC; a commit carrying that
+	// offset shows (on GitHub too) on the 26th.
 	items := []LedgerItem{item("r", time.Date(2026, 12, 26, 1, 0, 0, 0, ist), StatusCommitted)}
-	if got := DailyUsage(items, "r", utc(2026, 12, 25, 0, 0, 0), 5).Count; got != 1 {
-		t.Errorf("UTC 25th count = %d, want 1", got)
+	if got := DailyUsage(items, "r", utc(2026, 12, 25, 12, 0, 0), 5).Count; got != 0 {
+		t.Errorf("25th count = %d, want 0", got)
 	}
-	if got := DailyUsage(items, "r", utc(2026, 12, 26, 0, 0, 0), 5).Count; got != 0 {
-		t.Errorf("UTC 26th count = %d, want 0", got)
+	if got := DailyUsage(items, "r", utc(2026, 12, 26, 12, 0, 0), 5).Count; got != 1 {
+		t.Errorf("26th count = %d, want 1", got)
 	}
-	// The query date is normalized too.
+	// The query date is the date it shows in its own location too.
 	if got := DailyUsage(items, "r", time.Date(2026, 12, 26, 3, 0, 0, 0, ist), 5).Count; got != 1 {
-		t.Errorf("query in IST on its 26th = %d, want 1 (that instant is the UTC 25th)", got)
+		t.Errorf("query in IST on its 26th = %d, want 1", got)
 	}
 }
 

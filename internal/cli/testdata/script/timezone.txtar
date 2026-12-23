@@ -1,0 +1,95 @@
+# Days can run in any IANA time zone. Here the user is in Kolkata (+0530): at
+# 02:00 on the 23rd there it is still the 22nd in UTC. gitdrop counts the
+# 23rd, writes +0530 into the commits it dates, and shows times in the zone.
+# A commit falls on the date its own timestamp shows (as on GitHub's graph),
+# so changing the zone never moves commits already made.
+
+env GITDROP_NOW=2026-12-22T20:30:00Z
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+! exec gitdrop limit --timezone Mars/Olympus
+stderr 'not a known IANA time zone'
+! exec gitdrop limit --timezone Local
+stderr 'IANA name'
+! exec gitdrop limit 2 --timezone UTC
+stderr 'cannot be combined'
+
+exec gitdrop limit --timezone Asia/Kolkata
+stdout 'Days now run from 00:00 Asia/Kolkata'
+stdout 'Time zone: Asia/Kolkata \(\+0530 now\)'
+stdout 'Today 2026-12-23 \(Asia/Kolkata\): 0 counted'
+exec gitdrop limit 2
+
+edit a.txt 1
+exec gitdrop commit -qam one
+stderr '#1 queued for 2026-12-23 02:00 \+0530 \(1 of 2 on 2026-12-23\)'
+exec git log -1 --format=%ai
+stdout '^2026-12-23 02:00:00 \+0530$'
+
+edit a.txt 2
+exec gitdrop commit -qam two
+stderr '#2 queued for 2026-12-23 02:00:01 \+0530 .*2 of 2 on 2026-12-23\)'
+
+# The 23rd (in Kolkata) is full: the next commit goes to 00:00 there on the
+# 24th, which is 18:30 UTC on the 23rd.
+edit a.txt 3
+exec gitdrop commit -qam three
+stderr '#3 queued for 2026-12-24 00:00 \+0530 \(today is full; 1 of 2 on 2026-12-24\)'
+exec git log -1 --format=%ai
+stdout '^2026-12-24 00:00:00 \+0530$'
+exec git log -1 --format=%ad --date=format-local:%Y-%m-%dT%H:%M
+stdout '^2026-12-23T18:30$'
+
+exec gitdrop queue
+stdout 'Today 2026-12-23 \(Asia/Kolkata\): 2 of 2 counted, 0 left'
+stdout '#3 .* 2026-12-24 00:00 \+0530 +waiting'
+exec gitdrop queue --json
+stdout '"timezone": "Asia/Kolkata"'
+
+# A plain commit made at the same moment with a +0000 offset shows the 22nd,
+# so it does not count against the 23rd.
+exec git switch -q -c side HEAD~3
+edit b.txt plain
+exec git add b.txt
+gitat 2026-12-22T20:40:00Z commit -qm plain
+exec gitdrop queue
+stdout 'Today 2026-12-23 \(Asia/Kolkata\): 2 of 2 counted'
+
+# At a terminal the proposed slot is shown in the zone; Enter takes exactly it.
+env TEST_TTY=1
+edit b.txt side
+stdin $WORK/enter
+exec gitdrop commit -qam side
+stderr 'today \(2026-12-23 Asia/Kolkata\) has reached its limit of 2 commits\.'
+stderr 'Schedule for 2026-12-24 01:00 \+0530\?'
+stderr '#4 queued for 2026-12-24 01:00 \+0530 \(2 of 2 on 2026-12-24\)'
+exec git log -1 --format=%ai
+stdout '^2026-12-24 01:00:00 \+0530$'
+env TEST_TTY=
+
+# Back to UTC: it is the 22nd there, which holds only the plain commit. The
+# commits dated +0530 stay on the 23rd and 24th, so both are still full.
+exec gitdrop limit --timezone UTC
+stdout 'Today 2026-12-22 \(UTC\): 1 counted, 1 left'
+exec gitdrop plan 2
+stdout '1\. 2026-12-25 00:00 UTC'
+stdout '2\. 2026-12-25 01:00 UTC'
+
+# Daylight saving: on 2027-03-14 New York's clocks skip from 02:00 to 03:00.
+# An explicit time in the gap is refused, never moved; automatic slots skip it.
+exec gitdrop limit --timezone America/New_York
+edit b.txt dst
+! exec gitdrop commit --date 2027-03-14 --at 02:30 -qam gap
+stderr '2027-03-14 02:30 does not exist in America/New_York'
+exec gitdrop commit --date 2027-03-14 --at 03:30 -qam after-gap
+stderr 'queued for 2027-03-14 03:30 -0400'
+exec git log -1 --format=%ai
+stdout '^2027-03-14 03:30:00 -0400$'
+
+-- enter --
+

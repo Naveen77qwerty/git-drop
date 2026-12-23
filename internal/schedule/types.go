@@ -50,11 +50,21 @@ type LedgerItem struct {
 
 // Policy is the scheduling configuration for one repository.
 type Policy struct {
-	// Limit is the maximum number of non-forced commits per UTC day.
+	// Limit is the maximum number of non-forced commits per calendar day.
 	Limit int
 	// Spacing is the gap between spread-out commits. Zero means DefaultSpacing.
 	// It is shortened if Limit commits would not otherwise fit in one day.
 	Spacing time.Duration
+	// Location decides "today", where a day starts and the wall-clock slots,
+	// and the offset new commits carry. Nil means UTC.
+	Location *time.Location
+}
+
+func (p Policy) loc() *time.Location {
+	if p.Location == nil {
+		return time.UTC
+	}
+	return p.Location
 }
 
 // CommitRequest asks for a timestamp for one new commit.
@@ -98,7 +108,7 @@ const (
 
 // Allocation is the scheduler's answer. The caller persists it.
 type Allocation struct {
-	ScheduledAt time.Time // UTC
+	ScheduledAt time.Time // in Policy.Location
 	Reason      Reason
 	// Bypassed is true when Force was used on a day that was already full.
 	Bypassed bool
@@ -112,7 +122,7 @@ type Allocation struct {
 
 // Usage is one repository's cap consumption for one UTC day.
 type Usage struct {
-	Date      time.Time // UTC midnight
+	Date      time.Time // the calendar date, as midnight UTC
 	Count     int
 	Limit     int
 	Remaining int
@@ -130,6 +140,8 @@ var (
 	// ErrBeforeParent is returned when the requested date or time is earlier
 	// than the commit it would build on.
 	ErrBeforeParent = errors.New("requested time is before the commit it builds on")
+	// ErrNoSuchTime is returned for a wall-clock time a DST change skips.
+	ErrNoSuchTime = errors.New("requested time does not exist")
 )
 
 // DayFullError reports that an explicitly requested day is at its limit. The
@@ -143,8 +155,8 @@ func (e *DayFullError) Error() string {
 	return fmt.Sprintf("%s is full: the daily limit of %d commits is reached", e.Date.Format("2006-01-02"), e.Limit)
 }
 
-func pastDate(d time.Time) error {
-	return fmt.Errorf("%w: %s is before today (UTC)", ErrPast, d.Format("2006-01-02"))
+func pastDate(d time.Time, loc *time.Location) error {
+	return fmt.Errorf("%w: %s is before today (%s)", ErrPast, d.Format("2006-01-02"), loc)
 }
 
 func pastTime(t time.Time) error {
@@ -160,6 +172,38 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
 
-// dayStart returns UTC midnight of the day containing t. Truncate on a UTC
-// time aligns to UTC days because the zero Time is itself a UTC midnight.
-func dayStart(t time.Time) time.Time { return t.UTC().Truncate(day) }
+// civil returns the calendar date of t in t's own location, written as
+// midnight UTC: a plain date that AddDate, Equal and Format handle. A commit
+// read from Git carries its own offset, so it lands on the day it shows.
+func civil(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+// wall returns the instant at wall-clock time tod on date d (a civil date) in
+// loc. ok is false when that time does not exist there (the hour a DST change
+// skips); a time that happens twice gives the earlier instant.
+func wall(loc *time.Location, d time.Time, tod time.Duration) (time.Time, bool) {
+	y, m, dd := d.Date()
+	h, mi, sec := int(tod/time.Hour), int(tod%time.Hour/time.Minute), int(tod%time.Minute/time.Second)
+	naive := time.Date(y, m, dd, h, mi, sec, 0, time.UTC)
+	var best time.Time
+	// The offsets in force a day either side cover both sides of any
+	// transition near this time.
+	for _, probe := range []time.Duration{-day, 0, day} {
+		_, off := naive.Add(probe).In(loc).Zone()
+		t := naive.Add(-time.Duration(off) * time.Second)
+		lt := t.In(loc)
+		ly, lm, ld := lt.Date()
+		lh, lmi, ls := lt.Clock()
+		if ly == y && lm == m && ld == dd && lh == h && lmi == mi && ls == sec && (best.IsZero() || lt.Before(best)) {
+			best = lt
+		}
+	}
+	return best, !best.IsZero()
+}
+
+func noSuchTime(d time.Time, tod time.Duration, loc *time.Location) error {
+	return fmt.Errorf("%w: %s %02d:%02d does not exist in %s (the clocks skip it)",
+		ErrNoSuchTime, d.Format("2006-01-02"), int(tod/time.Hour), int(tod%time.Hour/time.Minute), loc)
+}

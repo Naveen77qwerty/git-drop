@@ -72,7 +72,7 @@ func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now ti
 		seen[k] = true
 		items = append(items, schedule.LedgerItem{
 			RepositoryID: r.ID,
-			ScheduledAt:  c.AuthorDate.UTC(),
+			ScheduledAt:  c.AuthorDate, // with its own offset: the date it shows
 			Status:       schedule.StatusCommitted,
 			Force:        forced[k] || Exempt(c.Subject),
 		})
@@ -90,7 +90,7 @@ func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now ti
 		seen[e.Key] = true
 		items = append(items, schedule.LedgerItem{
 			RepositoryID: r.ID,
-			ScheduledAt:  time.Unix(e.Key.AuthorUnix, 0).UTC(),
+			ScheduledAt:  time.Unix(e.Key.AuthorUnix, 0).In(r.loc()),
 			Status:       schedule.StatusCommitted,
 			Force:        e.Forced || Exempt(e.Key.Subject),
 		})
@@ -98,7 +98,7 @@ func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now ti
 	for _, e := range q.Entries {
 		if e.State == state.EntryReserved {
 			items = append(items, schedule.LedgerItem{
-				RepositoryID: r.ID, ScheduledAt: e.ScheduledAt,
+				RepositoryID: r.ID, ScheduledAt: e.ScheduledAt.In(r.loc()),
 				Status: schedule.StatusReserved, Force: e.Forced,
 			})
 		}
