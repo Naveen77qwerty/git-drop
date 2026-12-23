@@ -2,10 +2,14 @@
 # outside one or in a bare repository, and a linked worktree shares its
 # repository's queue and limit.
 
-# Outside a repository: a usage error naming the fix.
+# Outside a repository: an error naming the fix. The command line itself is
+# fine, so no usage text follows (Git prints one line too).
 ! exec gitdrop queue
 stderr 'gitdrop: not inside a Git repository'
 stderr 'gitdrop init'
+! stderr 'Usage:'
+! exec gitdrop commit -m x
+! stderr 'Usage:'
 
 # A bare repository has no working tree.
 exec git init -q --bare bare.git

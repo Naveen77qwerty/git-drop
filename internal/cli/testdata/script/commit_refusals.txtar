@@ -1,6 +1,7 @@
 # gitdrop commit refuses repository states where it cannot schedule a commit
 # safely, names the command that gets out of them, and makes no commit:
 # a rebase or cherry-pick in progress, a detached HEAD, and a shallow clone.
+# A revert in progress is not refused (see below).
 
 exec git init -q repo
 cd repo
@@ -25,21 +26,30 @@ exec git rebase --abort
 exec git log -1 --format=%s
 stdout '^side$'
 
-# A cherry-pick stopped on a conflict.
+# A cherry-pick stopped on a conflict: git commit would keep the original's
+# author date, which scheduling would overwrite.
 exec git switch -q main
 ! exec git cherry-pick side
 ! exec gitdrop commit --allow-empty -m during-pick
-stderr 'a cherry-pick or revert is in progress'
+stderr 'a cherry-pick is in progress'
 stderr 'gitdrop cherry-pick --continue'
 exec git cherry-pick --abort
 
-# A revert stopped on a conflict counts the same way.
+# A revert is not refused: its commit is a new commit of yours, so gitdrop
+# commit finishes it in a scheduled slot, as git commit finishes it in Git.
 ! exec git revert --no-edit HEAD~1
-! exec gitdrop commit --allow-empty -m during-revert
-stderr 'a cherry-pick or revert is in progress'
-exec git revert --abort
+edit a.txt resolved
+exec git add a.txt
+exec gitdrop commit -qm 'undo base'
 exec git log -1 --format=%s
-stdout '^main$'
+stdout '^undo base$'
+! exists .git/REVERT_HEAD
+
+# So is revert --no-commit followed by a commit of its own.
+exec gitdrop revert -n HEAD
+exec gitdrop commit -qm 'undo the undo'
+exec git log -1 --format=%s
+stdout '^undo the undo$'
 
 # A detached HEAD: the commit would be on no branch's queue.
 exec git switch -q --detach HEAD
@@ -55,4 +65,4 @@ cd $WORK/shallow
 stderr 'this is a shallow clone'
 stderr 'git fetch --unshallow'
 exec git log -1 --format=%s
-stdout '^main$'
+stdout '^undo the undo$'

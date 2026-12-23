@@ -2,9 +2,12 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Naveen77qwerty/git-drop/internal/git"
@@ -19,8 +22,11 @@ const leaseBare = "*"
 
 type pushFlags struct {
 	all, allDue, dryRun, setUpstream, quiet, verbose, noVerify, forceIfIncludes, force bool
-	lease                                                                              string
-	pushOptions                                                                        []string
+	// Options only git push itself handles: a push with one of them runs
+	// as git push (see pushNative).
+	tags, followTags, del, mirror, prune, atomic bool
+	lease                                        string
+	pushOptions                                  []string
 	// onDiverge is what to do when the remote branch has commits the local
 	// one does not; empty asks at a terminal and refuses elsewhere.
 	onDiverge divergeChoice
@@ -42,6 +48,12 @@ func (f pushFlags) gitArgs() []string {
 	add(f.verbose, "--verbose")
 	add(f.noVerify, "--no-verify")
 	add(f.forceIfIncludes, "--force-if-includes")
+	add(f.tags, "--tags")
+	add(f.followTags, "--follow-tags")
+	add(f.del, "--delete")
+	add(f.mirror, "--mirror")
+	add(f.prune, "--prune")
+	add(f.atomic, "--atomic")
 	switch f.lease {
 	case "":
 	case leaseBare:
@@ -59,7 +71,7 @@ func newPushCommand(opts Options) *cobra.Command {
 	var f pushFlags
 	var rebase, merge, keepRemote bool
 	cmd := &cobra.Command{
-		Use:   "push [<remote> [<branch>]]",
+		Use:   "push [<remote> [<branch>...]]",
 		Short: "Push each branch's due commits, oldest first, holding back the rest",
 		Long: `Push the commits whose time has come. A branch's local commits leave in the
 order they were made (first in, first out): gitdrop pushes the longest run of
@@ -76,8 +88,14 @@ amended or rebased pushed commits), gitdrop asks what to do: put yours on top
 (--keep-remote; yours are saved under refs/gitdrop/kept/), or overwrite theirs
 (--force-with-lease). Without a terminal it refuses unless one is given. A
 push the remote rejects is followed by a fetch, so a change made there since
-the last fetch is caught the same way.`,
-		Args: usageArgs(cobra.MaximumNArgs(2)),
+the last fetch is caught the same way.
+
+Pushes that are not of local branches (a tag, --tags, --delete, --mirror,
+--prune, a <src>:<dst> refspec) run as git push. The pre-push guard that
+gitdrop setup installs checks every commit they would send and refuses the
+push if any is scheduled for later, so gitdrop refuses them when the guard is
+not installed.`,
+		Args: usageArgs(cobra.ArbitraryArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if f.force {
 				return WithHint(SafetyError("plain --force is refused: it can overwrite work on the remote"),
@@ -99,7 +117,7 @@ the last fetch is caught the same way.`,
 				f.onDiverge = "" // --force-with-lease overwrites on its own
 			}
 			if f.allDue {
-				if len(args) > 0 || f.all {
+				if len(args) > 0 || f.all || f.native() {
 					return UsageError("--all-due takes no other target")
 				}
 				return pushAllDue(opts, f)
@@ -126,6 +144,12 @@ the last fetch is caught the same way.`,
 	fl.BoolVar(&rebase, "rebase", false, "if the remote has commits yours lacks, put yours on top (keeping their times)")
 	fl.BoolVar(&merge, "merge", false, "if the remote has commits yours lacks, merge them in")
 	fl.BoolVar(&keepRemote, "keep-remote", false, "if the remote has commits yours lacks, take the remote's (yours are saved)")
+	fl.BoolVar(&f.tags, "tags", false, "push every tag (runs as git push, checked by the pre-push guard)")
+	fl.BoolVar(&f.followTags, "follow-tags", false, "also push annotated tags on the due commits pushed")
+	fl.BoolVarP(&f.del, "delete", "d", false, "delete the named refs on the remote (runs as git push)")
+	fl.BoolVar(&f.mirror, "mirror", false, "make the remote's refs match this repository's (runs as git push)")
+	fl.BoolVar(&f.prune, "prune", false, "delete remote branches that have no local counterpart (runs as git push)")
+	fl.BoolVar(&f.atomic, "atomic", false, "update all refs on the remote or none (runs as git push)")
 	fl.BoolVarP(&f.force, "force", "f", false, "refused: use --force-with-lease")
 	fl.Lookup("force").Hidden = true
 	return cmd
@@ -137,36 +161,55 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 	if err != nil {
 		return err
 	}
-	var remote, branch string
+	var remote string
 	if len(args) > 0 {
 		remote = args[0]
-	}
-	if len(args) > 1 {
-		branch = args[1]
 	}
 	var lanes []queue.Lane
 	switch {
 	case f.all:
-		if branch != "" {
-			return UsageError("--all pushes every branch; do not name one")
+		if len(args) > 1 || f.native() {
+			return UsageError("--all pushes every branch through the queue; push tags and other refs separately")
 		}
 		for _, l := range snap.Lanes {
 			if len(l.Commits) > 0 {
 				lanes = append(lanes, l)
 			}
 		}
-	default:
-		if branch == "" {
-			if s.repo.Branch == "" {
-				return WithHint(UnsupportedError("HEAD is detached, so there is no branch to push"), "name one: gitdrop push <remote> <branch>")
-			}
-			branch = s.repo.Branch
+	case f.native():
+		return pushNative(s, f, args)
+	case len(args) < 2:
+		if s.repo.Branch == "" {
+			return WithHint(UnsupportedError("HEAD is detached, so there is no branch to push"), "name one: gitdrop push <remote> <branch>")
 		}
-		l, ok := snap.Lane(branch)
-		if !ok {
-			return UsageError(fmt.Sprintf("no local branch %q", branch))
-		}
+		l, _ := snap.Lane(s.repo.Branch)
 		lanes = append(lanes, l)
+	default:
+		for _, name := range args[1:] {
+			if name == "HEAD" && s.repo.Branch != "" {
+				name = s.repo.Branch
+			}
+			l, ok := snap.Lane(name)
+			if !ok {
+				return pushNative(s, f, args) // a tag, a refspec or another ref
+			}
+			lanes = append(lanes, l)
+		}
+	}
+	if !f.all {
+		// With remote.<name>.push set, Git maps the branches through those
+		// refspecs (Gerrit's HEAD:refs/for/main, say); git push follows them.
+		r := remote
+		if r == "" {
+			if r, err = s.pushRemote(lanes[0]); err != nil {
+				return err
+			}
+		}
+		if _, ok, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, "remote."+r+".push"); err != nil {
+			return GitError("cannot read remote."+r+".push", err)
+		} else if ok {
+			return pushNative(s, f, args)
+		}
 	}
 	failed := 0
 	for _, l := range lanes {
@@ -186,13 +229,64 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 	return nil
 }
 
+// native reports whether an option only git push handles was given.
+func (f pushFlags) native() bool {
+	return f.tags || f.del || f.mirror || f.prune || f.atomic
+}
+
+// pushNative runs git push as given, for the pushes the queue does not
+// handle. It relies on the pre-push guard to refuse commits scheduled for
+// later, so it refuses when the guard is not installed or would be skipped.
+func pushNative(s *session, f pushFlags, args []string) error {
+	if f.noVerify {
+		return WithHint(SafetyError("--no-verify would skip the pre-push guard that checks this push's dates"),
+			"`gitdrop git push --no-verify ...` pushes with plain Git")
+	}
+	if f.onDiverge != "" {
+		return UsageError("--rebase, --merge and --keep-remote work on branch pushes, not on tags or refspecs")
+	}
+	for _, a := range args[min(1, len(args)):] {
+		if strings.HasPrefix(a, "+") {
+			return WithHint(SafetyError(fmt.Sprintf("refspec %q forces the push, like --force: it can overwrite work on the remote", a)),
+				"use --force-with-lease, or `gitdrop git push` for plain Git")
+		}
+	}
+	hook := filepath.Join(s.repo.HooksPath, "pre-push")
+	data, err := os.ReadFile(hook)
+	info, serr := os.Stat(hook)
+	if err != nil || serr != nil || info.Mode()&0o111 == 0 || !bytes.Contains(data, []byte("__pre-push")) {
+		return WithHint(SafetyError("this push runs as git push, and the pre-push guard that checks its dates is not installed"),
+			"run gitdrop setup, or push with plain Git: `gitdrop git push ...`")
+	}
+	gitArgs := append([]string{"push"}, f.gitArgs()...)
+	if f.setUpstream {
+		gitArgs = append(gitArgs, "--set-upstream")
+	}
+	code, err := s.rawRun(nil, append(gitArgs, args...)...)
+	if err != nil {
+		return err
+	}
+	if _, _, err := s.sync(); err != nil {
+		return err
+	}
+	if code != 0 {
+		return ExitStatus(code)
+	}
+	return nil
+}
+
 // pushLane pushes the ready part of one lane and reports what is left.
 func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error) {
 	out := s.opts.Out
 	dest := l.RemoteRef
 	if remote == "" {
-		remote = l.Remote
-	} else if remote != l.Remote || dest == "" {
+		r, err := s.pushRemote(l)
+		if err != nil {
+			return 1, err
+		}
+		remote = r
+	}
+	if remote != l.Remote || dest == "" {
 		dest = "refs/heads/" + l.Branch.Name
 	}
 	if remote == "" {
@@ -250,6 +344,21 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 	}
 	fmt.Fprintln(out, msg)
 	return 0, nil
+}
+
+// pushRemote returns the remote git push uses for l when none is named:
+// branch.<name>.pushRemote, then remote.pushDefault, then l's own remote.
+func (s *session) pushRemote(l queue.Lane) (string, error) {
+	for _, key := range []string{"branch." + l.Branch.Name + ".pushRemote", "remote.pushDefault"} {
+		v, ok, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, key)
+		if err != nil {
+			return "", GitError("cannot read "+key, err)
+		}
+		if ok && v != "" {
+			return v, nil
+		}
+	}
+	return l.Remote, nil
 }
 
 // pushAllDue pushes every lane of every registered repository.

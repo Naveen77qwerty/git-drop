@@ -1,0 +1,41 @@
+# Plain branch names stay in the queue however they are written: HEAD, or
+# several branches at once. --follow-tags rides along and sends only the
+# annotated tags on the commits that leave. A +refspec forces like --force,
+# so it is refused the same way.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+
+# HEAD means the current branch, and its waiting commit stays.
+edit a.txt due
+exec git add a.txt
+gitat 2026-12-02T09:00:00Z commit -qm due
+exec git tag -a v-due -m due
+exec gitdrop commit --date 2026-12-30 --allow-empty -qm later
+exec git tag -a v-later -m later
+exec gitdrop push --follow-tags origin HEAD
+stdout 'main: pushed 1 commit to origin/main; 1 commit waits'
+exec git ls-remote --tags $WORK/remote.git
+stdout 'refs/tags/v-due$'
+! stdout 'v-later'
+
+# Two branches in one push: each sends its own due part.
+exec git switch -q -c side HEAD~1
+gitat 2026-12-03T09:00:00Z commit -q --allow-empty -m side-work
+exec git switch -q main
+exec gitdrop push origin main side
+stdout 'main: nothing ready yet'
+stdout 'side: pushed'
+exec git ls-remote --heads $WORK/remote.git side
+stdout 'refs/heads/side$'
+
+# A forced refspec is refused like --force.
+! exec gitdrop push origin +main
+stderr 'forces the push, like --force'

@@ -1,0 +1,53 @@
+# gitdrop push queues branch pushes. Pushes it does not queue (tags,
+# deletions, refspecs, several refs at once) run as git push, where the
+# pre-push guard checks every commit they would send, so they behave like
+# plain git push with the same protection. Without the guard installed,
+# gitdrop cannot check their dates and refuses them.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+
+# A tag on a due commit goes out, by name or with --tags.
+exec git tag v1
+exec gitdrop push origin v1
+exec git ls-remote --tags $WORK/remote.git
+stdout 'refs/tags/v1$'
+exec git tag -a v2 -m second
+exec gitdrop push --tags
+exec git ls-remote --tags $WORK/remote.git
+stdout 'refs/tags/v2$'
+
+# A refspec, then a deletion.
+exec gitdrop push origin main:refs/heads/copy
+exec git ls-remote --heads $WORK/remote.git copy
+stdout 'refs/heads/copy$'
+exec gitdrop push origin --delete copy
+exec git ls-remote --heads $WORK/remote.git copy
+! stdout .
+
+# A tag on a commit scheduled for later is stopped by the guard.
+exec gitdrop commit --date 2026-12-30 --allow-empty -qm later
+exec git tag v3
+! exec gitdrop push origin v3
+stderr 'refusing to push 1 commit scheduled for later'
+exec git ls-remote --tags $WORK/remote.git v3
+! stdout .
+
+# --no-verify would skip the guard, and the queue's own options do not apply.
+! exec gitdrop push --no-verify origin v3
+stderr '--no-verify would skip the pre-push guard'
+! exec gitdrop push --rebase origin v3
+stderr 'work on branch pushes'
+
+# Without the guard, gitdrop cannot check the dates and refuses.
+exec gitdrop uninstall
+! exec gitdrop push origin v1
+stderr 'the pre-push guard that checks its dates is not installed'
+stderr 'gitdrop setup'

@@ -163,9 +163,12 @@ func commitState(repo git.Repository, p gitargs.Commit) error {
 	switch {
 	case repo.Shallow:
 		return WithHint(UnsupportedError("this is a shallow clone, so today's commits cannot be counted reliably"), "run `git fetch --unshallow` first")
-	case repo.CherryPicking || repo.Reverting || (repo.Sequencer && !repo.Merging):
-		return WithHint(UnsupportedError("a cherry-pick or revert is in progress"),
-			"finish it with `gitdrop cherry-pick --continue` or `gitdrop revert --continue` (or commit with plain Git: `gitdrop git commit`)")
+	// A revert's commit is a new commit of the user's, so it is scheduled
+	// like any other. Finishing a cherry-pick with git commit would keep the
+	// original's author date, which scheduling would overwrite.
+	case repo.CherryPicking || (repo.Sequencer && !repo.Merging && !repo.Reverting):
+		return WithHint(UnsupportedError("a cherry-pick is in progress"),
+			"finish it with `gitdrop cherry-pick --continue` (or commit with plain Git: `gitdrop git commit`)")
 	case repo.Rebasing && !p.Amend && !p.Fixup:
 		return WithHint(UnsupportedError("a rebase is in progress; only --amend, --fixup and --squash are scheduled during a rebase"),
 			"finish the rebase with `gitdrop rebase --continue`, or commit with plain Git: `gitdrop git commit`")

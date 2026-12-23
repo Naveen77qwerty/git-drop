@@ -109,11 +109,32 @@ commits to the new IDs (the author, time and subject identify them).`,
 		func(s *session, args []string) error {
 			control := hasAny(args, "--continue", "--abort", "--skip", "--quit", "--edit-todo", "--show-current-patch")
 			gitArgs := []string{"rebase"}
-			if !control {
+			if !control && !rebaseIsNoop(s, args) {
 				gitArgs = append(gitArgs, "--committer-date-is-author-date")
 			}
 			return plain(s, append(gitArgs, args...)...)
 		})
+}
+
+// rebaseIsNoop reports whether git rebase with args would only say "Current
+// branch is up to date": a plain rebase onto a commit the branch already
+// contains. --committer-date-is-author-date implies --force-rebase, which
+// would then rewrite every commit for nothing (new IDs, so a pushed branch
+// would need a force push), so gitdrop leaves the flag out.
+func rebaseIsNoop(s *session, args []string) bool {
+	if hasAny(args, "-i", "--interactive", "--onto", "--root", "-x", "--exec", "-f", "--force-rebase",
+		"--no-ff", "--signoff", "--reset-author-date", "--ignore-date", "--autosquash") {
+		return false
+	}
+	upstream, branch := "@{upstream}", "HEAD"
+	if revs := positional(args); len(revs) > 0 {
+		upstream = revs[0]
+		if len(revs) > 1 {
+			branch = revs[1]
+		}
+	}
+	ok, err := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, upstream, branch)
+	return err == nil && ok
 }
 
 func newCherryPickCommand(opts Options) *cobra.Command {

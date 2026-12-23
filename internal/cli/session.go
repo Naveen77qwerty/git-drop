@@ -52,7 +52,7 @@ func openSession(opts Options) (*session, error) {
 	repo, err := git.Discover(ctx, opts.Git, dir)
 	if err != nil {
 		if errors.Is(err, git.ErrNotRepository) {
-			return nil, WithHint(UsageError("not inside a Git repository"), "run gitdrop from a repository's working tree (or `gitdrop init` to create one)")
+			return nil, WithHint(UnsupportedError("not inside a Git repository"), "run gitdrop from a repository's working tree (or `gitdrop init` to create one)")
 		}
 		return nil, GitError("cannot inspect the repository", err)
 	}
