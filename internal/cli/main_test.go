@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 
@@ -232,5 +233,30 @@ func TestSplitGlobalOptions(t *testing.T) {
 		if strings.Join(global, " ") != strings.Join(tc.global, " ") || sub != tc.sub || strings.Join(rest, " ") != strings.Join(tc.rest, " ") {
 			t.Errorf("%v => %v | %q | %v", tc.args, global, sub, rest)
 		}
+	}
+}
+
+func TestRecursionIsRefused(t *testing.T) {
+	r := testutil.NewRepo(t)
+	var out, errOut bytes.Buffer
+	env := func(k string) (string, bool) {
+		if k == "GITDROP_DEPTH" {
+			return "8", true
+		}
+		return "", false
+	}
+	code := Main(Options{In: strings.NewReader(""), Out: &out, Err: &errOut, Dir: r.Dir, Git: git.NewRunner(), Env: env}, []string{"status"})
+	if code == 0 || !strings.Contains(errOut.String(), "running inside itself") {
+		t.Errorf("code %d, stderr %q", code, errOut.String())
+	}
+	// gitdrop installed as "git" is refused too.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
+	code = Main(Options{In: strings.NewReader(""), Out: &out, Err: &errOut, Dir: r.Dir, Git: &git.Runner{Executable: self}}, []string{"status"})
+	if code == 0 || !strings.Contains(errOut.String(), "is gitdrop itself") {
+		t.Errorf("code %d, stderr %q", code, errOut.String())
 	}
 }

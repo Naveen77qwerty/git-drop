@@ -166,8 +166,16 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 		return 1, WithHint(UsageError(fmt.Sprintf("branch %s has no remote to push to", l.Branch.Name)),
 			"add one with `git remote add origin <url>`")
 	}
+	if f.lease != "" {
+		l = l.Overwriting()
+	}
 	waiting := l.Waiting()
 	target, n := l.PushTarget()
+	if target == "" && l.Diverged() {
+		return 1, WithHint(SafetyError(fmt.Sprintf("%s: %s/%s has commits that %s does not; nothing pushed",
+			l.Branch.Name, remote, trimHeads(dest), l.Branch.Name)),
+			"bring them in with `gitdrop pull` (a merge) or `gitdrop pull --rebase`; if you rewrote pushed commits (amend, rebase), push with --force-with-lease")
+	}
 	if target == "" {
 		if len(waiting) == 0 {
 			fmt.Fprintf(out, "%s: nothing to push\n", l.Branch.Name)

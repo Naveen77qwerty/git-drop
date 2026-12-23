@@ -46,7 +46,7 @@ func mustAllocate(t *testing.T, r CommitRequest, items []LedgerItem, p Policy) A
 }
 
 func TestWithCapacityTodayKeepsTheCurrentTime(t *testing.T) {
-	a := mustAllocate(t, req(), fill(19, now), policy)
+	a := mustAllocate(t, req(), fill(19, now.Add(-time.Hour)), policy)
 	if !a.ScheduledAt.Equal(now) || a.Reason != ReasonNow || a.SetDates || a.Bypassed {
 		t.Errorf("allocation = %+v", a)
 	}
@@ -185,11 +185,11 @@ func TestForcedEntriesDoNotConsumeCapacityButOccupyTheirSlot(t *testing.T) {
 }
 
 func TestForceOnFullDayKeepsNowAndReportsBypass(t *testing.T) {
-	a := mustAllocate(t, req(forced), fill(20, now), policy)
+	a := mustAllocate(t, req(forced), fill(20, now.Add(-time.Hour)), policy)
 	if !a.ScheduledAt.Equal(now) || !a.Bypassed || a.SetDates || a.Usage.Count != 20 {
 		t.Errorf("allocation = %+v", a)
 	}
-	if a := mustAllocate(t, req(forced), fill(3, now), policy); a.Bypassed {
+	if a := mustAllocate(t, req(forced), fill(3, now.Add(-time.Hour)), policy); a.Bypassed {
 		t.Errorf("force with room is not a bypass: %+v", a)
 	}
 }
@@ -248,7 +248,7 @@ func TestRequestedFullDayIsRefusedNotMoved(t *testing.T) {
 
 func TestRequestedTodayWithoutTimeIsNowOrRefused(t *testing.T) {
 	today := utc(2026, 12, 24, 0, 0, 0)
-	a := mustAllocate(t, req(onDate(today)), fill(5, now), policy)
+	a := mustAllocate(t, req(onDate(today)), fill(5, now.Add(-time.Hour)), policy)
 	if !a.ScheduledAt.Equal(now) || a.SetDates || a.Reason != ReasonNow {
 		t.Errorf("allocation = %+v", a)
 	}
@@ -571,5 +571,26 @@ func TestSubSecondFloorRoundsUp(t *testing.T) {
 	a := mustAllocate(t, req(notBefore(floor)), nil, policy)
 	if want := now.Add(time.Hour + time.Second); !a.ScheduledAt.Equal(want) {
 		t.Errorf("allocation = %+v, want %v", a, want)
+	}
+}
+
+// No two commits in a repository get the same author second: a commit made in
+// the same second as another (on another branch, say) goes one second later.
+func TestNoTwoCommitsShareASecond(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	items := []LedgerItem{
+		{RepositoryID: "r", ScheduledAt: now, Status: StatusCommitted},
+		{RepositoryID: "r", ScheduledAt: now.Add(time.Second), Status: StatusCommitted, Force: true},
+	}
+	for _, force := range []bool{false, true} {
+		a, err := Allocate(CommitRequest{RepositoryID: "r", Now: now, Force: force}, items, Policy{Limit: 20})
+		if err != nil || !a.ScheduledAt.Equal(now.Add(2*time.Second)) || !a.SetDates {
+			t.Errorf("force=%v: %+v, %v; want %s", force, a, err, now.Add(2*time.Second))
+		}
+	}
+	today := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	a, err := Allocate(CommitRequest{RepositoryID: "r", Now: now, Date: &today}, items, Policy{Limit: 20})
+	if err != nil || !a.ScheduledAt.Equal(now.Add(2*time.Second)) {
+		t.Errorf("today requested: %+v, %v", a, err)
 	}
 }

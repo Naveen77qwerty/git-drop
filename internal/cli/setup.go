@@ -318,7 +318,7 @@ func newDoctorCommand(opts Options) *cobra.Command {
 			}
 			res, err := opts.Git.Run(context.Background(), dir, "version")
 			version := strings.TrimSpace(string(res.Stdout))
-			check(err == nil && gitAtLeast(version, 2, 40), version, "Git 2.40 or newer is needed (found: "+version+")")
+			check(err == nil && gitAtLeast(version, 2, 41), version, "Git 2.41 or newer is needed (found: "+version+")")
 			_, lookErr := exec.LookPath("gitdrop")
 			check(lookErr == nil, "gitdrop is on PATH (hooks can run it)", "gitdrop is not on PATH, so the pre-push hook may not find it")
 			if v, ok := opts.Env("GITDROP_NOW"); ok && v != "" {

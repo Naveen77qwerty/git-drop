@@ -22,6 +22,8 @@ import (
 type Runner struct {
 	// Executable is the Git binary to run; a bare name is looked up on PATH.
 	Executable string
+	// Env is added to the environment of every Git it runs.
+	Env []string
 }
 
 // trace makes every Run log its arguments and duration to stderr. It is set by
@@ -81,7 +83,7 @@ func (r *Runner) RunEnv(ctx context.Context, dir string, extraEnv []string, args
 
 	cmd := exec.CommandContext(ctx, r.Executable, args...)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), "LC_ALL=C"), extraEnv...)
+	cmd.Env = append(append(append(os.Environ(), r.Env...), "LC_ALL=C"), extraEnv...)
 	cmd.WaitDelay = 2 * time.Second
 	if trace {
 		start := time.Now()
@@ -141,6 +143,9 @@ type IO struct {
 	In  io.Reader
 	Out io.Writer
 	Err io.Writer
+	// ExtraFiles are handed to Git as file descriptors 3 and up (and so to
+	// the editor and hooks it runs), for locks that must live as long as Git.
+	ExtraFiles []*os.File
 }
 
 // RunInteractive runs git with the caller's streams attached, for commands
@@ -164,8 +169,9 @@ func (r *Runner) RunInteractive(ctx context.Context, dir string, streams IO, ext
 	}
 	cmd := exec.CommandContext(ctx, r.Executable, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = append(append(os.Environ(), r.Env...), extraEnv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = streams.In, streams.Out, streams.Err
+	cmd.ExtraFiles = streams.ExtraFiles
 	cmd.WaitDelay = 2 * time.Second
 
 	signals := make(chan os.Signal, 4)

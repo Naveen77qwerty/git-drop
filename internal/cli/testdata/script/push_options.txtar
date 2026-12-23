@@ -24,11 +24,12 @@ stdout '^topic: pushed 1 commit to origin/topic$'
 exec git rev-parse --abbrev-ref topic@{upstream}
 stdout '^origin/topic$'
 
-# After an amend the push is not a fast-forward: Git rejects it, plain
-# --force is refused, --force-with-lease goes through.
+# After an amend the push is not a fast-forward: gitdrop says so and pushes
+# nothing, plain --force is refused, --force-with-lease goes through.
 exec gitdrop commit -q --amend -m 'topic work, reworded'
 ! exec gitdrop push
-stderr 'rejected'
+stderr '^gitdrop: topic: origin/topic has commits that topic does not; nothing pushed$'
+stderr 'push with --force-with-lease'
 ! exec gitdrop push -f
 stderr 'plain --force is refused'
 exec gitdrop push --force-with-lease

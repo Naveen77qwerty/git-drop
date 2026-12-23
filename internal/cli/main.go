@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -71,6 +73,9 @@ func splitGlobalOptions(args []string) (global []string, sub string, rest []stri
 // returns the process exit status.
 func Main(opts Options, args []string) int {
 	opts = opts.withDefaults()
+	if err := guardRecursion(&opts); err != nil {
+		return report(err, nil, opts.Err)
+	}
 	root := NewRootCommand(opts)
 
 	global, sub, rest := splitGlobalOptions(args)
@@ -161,4 +166,39 @@ func autocorrectRuns(v string) bool {
 	}
 	n, err := strconv.Atoi(v)
 	return err == nil && n != 0
+}
+
+// maxDepth is how deeply gitdrop may run inside itself. Legitimate nesting is
+// shallow (gitdrop push runs git push, whose hook runs gitdrop); a loop means
+// the "git" gitdrop runs is gitdrop again, or a wrapper that calls it.
+const maxDepth = 8
+
+// guardRecursion refuses to run when gitdrop is calling itself through the
+// "git" it runs, and passes its depth to every Git it starts (and so to the
+// hooks and editors Git starts).
+func guardRecursion(opts *Options) error {
+	depth := 0
+	if v, ok := opts.Env("GITDROP_DEPTH"); ok {
+		depth, _ = strconv.Atoi(v)
+	}
+	if depth >= maxDepth {
+		return WithHint(UnsupportedError(fmt.Sprintf("gitdrop is running inside itself %d levels deep: the git it runs seems to run gitdrop", depth)),
+			"make sure `git` on PATH is the real Git, not gitdrop or a wrapper around it")
+	}
+	if self, err := os.Executable(); err == nil {
+		if path, err := exec.LookPath(opts.Git.Executable); err == nil && sameFile(self, path) {
+			return WithHint(UnsupportedError(fmt.Sprintf("%s is gitdrop itself, so gitdrop cannot run Git", path)),
+				"put the real Git first on PATH; gitdrop must not be installed under the name git")
+		}
+	}
+	r := *opts.Git
+	r.Env = append(append([]string(nil), r.Env...), "GITDROP_DEPTH="+strconv.Itoa(depth+1))
+	opts.Git = &r
+	return nil
+}
+
+func sameFile(a, b string) bool {
+	fa, err1 := os.Stat(a)
+	fb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
 }

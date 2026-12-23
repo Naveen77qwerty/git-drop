@@ -50,12 +50,34 @@ D8 and collision 1 changed with it: `gitdrop commit` during a conflicted merge n
    - The scenario scripts use testscript.
 10. **Version.** `gitdrop version` reports the commit it was built from, using Go's embedded VCS data. A build from a dirty tree is marked `modified`.
 
+### Found by the random-history test (2026-12-23)
+
+`internal/cli/random_test.go` runs the real binary on real repositories with a local remote and a teammate's clone. It makes random commits, scheduled commits, fixups, forced commits, amends, plain commits, branches, merges, rebases, cherry-picks, reverts, pulls, pull requests, resets, tag pushes and teammate pushes, while a fake clock moves forward. After every step it checks five rules:
+- **leak:** no remote holds a commit dated after the clock.
+- **still:** read-only commands and `push` never move a local branch.
+- **cap:** a gitdrop command never takes a day over its limit.
+- **stable:** the queue reads the same twice.
+- **delivery:** once everything is due and integrated, everything is delivered.
+
+Planting a bug in the pre-push hook, and separately one in the allocator, made every seed fail on the matching rule, so the judge works. The first 20-seed run (150 steps each) found these, all fixed with tests:
+
+11. **Counting missed commits hidden behind older ones.** `git log --since` stops walking at the first commit older than the window, so a commit dated before its parent hid the parent from the count and the day went over its limit. Counting now uses `--since-as-filter`, which raises the Git floor to **2.41**. On a 200,000-commit repository: `--since` 0.015 s, `--since-as-filter` 0.078 s, a full walk 0.615 s.
+12. **Counting missed rewritten commits.** Git filters by committer date, and a commit rewritten by plain Git (a rebasing pull) gets committer date "now", long before its scheduled author date. The count now also includes the queue's own record of every commit it has seen, by key and author time. Merge commits are flagged in the queue so they still never count.
+13. **Push only fast-forwards.** After a pull merged a teammate's work, the newest due commit could be older than the merge, so pushing it would overwrite the remote, and Git refused. A commit is ready only if it contains the remote branch's tip. `push` names a diverged branch and pushes nothing. `--force-with-lease` drops that rule, for pushing after an amend or rebase.
+14. **Reverting several commits went over the limit.** Each revert commit now takes its own slot, one at a time. Finishing a stopped revert with `--continue` takes a slot too.
+
+### Safety gaps closed (2026-12-23)
+
+15. **No two commits share an author second.** A commit that would land on a taken second moves to the next free one, so a crashed commit is always found again by its second. An explicit `--at` time is still used exactly.
+16. **Reservations are file locks.** As Collision resolutions planned, each reservation has a lock file. The lock is handed to the `git commit` gitdrop runs, so a reservation stays alive while Git, its editor or its hooks run, even if gitdrop is killed. A reused process ID can no longer look alive. `crash_recovery.txtar` SIGKILLs gitdrop with the editor open and checks that the slot stays taken, the commit is recorded with its reserved time, and an abandoned slot is freed. Removing the lock handoff makes that test fail.
+17. **Recursion guard.** `GITDROP_DEPTH` is passed to every Git gitdrop runs. At depth 8, gitdrop stops with an error, and it refuses to start if the `git` on PATH is gitdrop itself.
+18. **Nothing to commit.** A plain commit with nothing staged (or, with `-a`, nothing changed) goes straight to Git for its message. gitdrop neither prompts for a date nor holds a slot. With pathspecs or `-p`, only Git can tell, so it is left to Git.
+
 ### Not built as planned (deviations)
 
-- **Stale reservations** are detected by process ID (`kill -0`), not by `flock` as Collision resolutions planned. A reused process ID keeps a dead reservation alive until that process exits.
-- **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check.
+- **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check. (Liveness is a file lock now; see decision 16.)
 - **Old entries.** Dropped entries are marked automatically, and finished entries beyond the newest 1000 are pruned. `doctor` does not offer cleanup.
-- **Missing tooling:** no `GITDROP_DEPTH` recursion guard, no `queue --explain`, no scenario fuzzer, and no multi-process commit test.
+- **Missing tooling:** no `queue --explain` and no multi-process commit test. (The recursion guard and the random-history test now exist.)
 - **Days are UTC.** Zone-true days (Task 4.4) are not built.
 - **Global setup and the timer:** there is no `setup --global` and no systemd timer. Global state is created on first use. `push --all-due` does exist.
 - **Hook ownership** is by marker only: no hash, no backups and no `--force-hooks`. `uninstall --purge` removes this repository's state without a confirmation prompt.
@@ -65,7 +87,6 @@ D8 and collision 1 changed with it: `gitdrop commit` during a conflicted merge n
 
 - Days are UTC (Task 4.4).
 - A squash-merged pull request's commits count twice until its branch is deleted (`gitdrop pr merge N --squash -d` avoids it).
-- Reverting several commits in one command dates them all just after the tip instead of scheduling each one.
 - A rebase keeps each commit's time, so a rebased commit can be dated before its new parent. It still leaves only together with that parent.
 - In a repository without a remote, entries older than a branch's 50 newest commits are marked dropped.
 - A global `core.hooksPath` makes `gitdrop setup` install the hook in that shared directory, so it guards every repository that uses it.
@@ -448,7 +469,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [ ] `config.Timezone` accepts any IANA name loadable by `time.LoadLocation` (default `UTC`). Validation rejects unknown names.
 - [ ] Allocation takes a `*time.Location`. "Today", day starts and overflow slots are computed in wall-clock time in that zone, not with `Truncate`. DST: skip slots that do not exist, refuse an explicit time that does not exist, and take the earlier instant for an ambiguous one. Uniqueness of slots is checked by instant.
 - [ ] Usage buckets each counted commit by the offset stored in the commit, and the ledger's reservations by the configured zone.
-- [ ] Counting key `(email, author timestamp, subject)` for deduplication and force marks; never give the same second twice in a repository. (As built: the key deduplicates copies and carries force marks. Unique seconds are not enforced yet.)
+- [x] Counting key `(email, author timestamp, subject)` for deduplication and force marks; never give the same second twice in a repository. (As built: an explicit `--at` time is used exactly, even if taken.)
 - [x] Git query: `log --since=<local midnight - 2 days> --branches --remotes HEAD --no-merges` with `%H %aE %at %ad(offset) %s`, NUL-delimited. (As built: from UTC midnight until zone-true days land.)
 - [ ] Tests: a +0530 user at 02:00 local; a commit carrying +0000 next to configured Asia/Kolkata; a rebased branch beside a stale remote copy counts once; `rebase --ignore-date` commits count separately; DST gap and overlap in America/New_York; changing the zone does not move past commits.
 
@@ -547,7 +568,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 **Files:** Create `internal/commit/args.go`, `validate.go`, tests.
 
-- [ ] Require global setup, repository registration, and a supported repository (`CheckSupported`), plus something to commit: staged changes, `-a` with tracked changes, `--allow-empty`, or `--amend`. Check this before reserving so the user is not prompted for a commit that cannot happen.
+- [x] Require global setup, repository registration, and a supported repository (`CheckSupported`), plus something to commit: staged changes, `-a` with tracked changes, `--allow-empty`, or `--amend`. Check this before reserving so the user is not prompted for a commit that cannot happen.
 - [x] Parse the options gitdrop must understand (`-m`, `-F`, `-a`, `--allow-empty`, `--amend`, `-C/-c/--reuse-message/--reedit-message`, `--fixup`, `--squash`, and gitdrop's own `--date`/`--at`) and pass everything else to `git commit` unchanged.
 - [x] Handle each mode as follows. (As built: `--fixup`/`--squash` keep the real time, or one second after a parent scheduled later.) Dates are always forced with both `--date=<raw>` (author) and `GIT_COMMITTER_DATE=<raw>` (committer) in Git's `<unix> <+hhmm>` form, because Git ignores `GIT_AUTHOR_DATE` for `--amend` and `-C`.
 
@@ -589,7 +610,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [x] A reservation whose owner process is still alive is left alone (the user may be in the editor).
 - [ ] Plain-git commits need no adoption step: they are counted from the repository whenever gitdrop runs (see Counting). Ledger entries whose commit no longer exists anywhere (amended, reset or rebased away) are reported as stale by `doctor` and pruned only with an explicit command.
 - [x] Never run `reset`, delete objects, or amend as automatic recovery. Reporting is read-only; repairs need an explicit command.
-- [ ] Test crash before commit, after commit, with an editor still open, an amended-away entry, and running recovery twice to prove idempotency.
+- [x] Test crash before commit, after commit, with an editor still open, an amended-away entry, and running recovery twice to prove idempotency. (`crash_recovery.txtar` kills gitdrop for real. The queue tests cover a dead process and an amended-away entry, and the random-history test reads the queue twice after every step.)
 
 **Acceptance for milestone:** Commits are scheduled with their final dates, audited, and recoverable; no history is rewritten and unsupported flows fail with no changes.
 

@@ -13,6 +13,14 @@ exec gitdrop commit -qam one
 
 env TEST_TTY=1
 
+# Nothing to commit: Git says so, and gitdrop neither asks for a date nor
+# holds a slot.
+! exec gitdrop commit -m empty
+stdout 'nothing to commit'
+! stderr 'Schedule for'
+exec gitdrop queue
+! stdout Reserved
+
 # q cancels: no commit is made and nothing is queued.
 edit a.txt 2
 stdin $WORK/answer-q

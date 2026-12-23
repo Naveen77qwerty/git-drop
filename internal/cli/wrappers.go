@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -131,29 +132,99 @@ so the branch stays in order.`,
 }
 
 func newRevertCommand(opts Options) *cobra.Command {
-	return wrapper(opts, "revert", "Revert a commit with a time from the daily schedule",
-		`Run git revert. Reverting one commit takes a slot from the daily schedule,
-like gitdrop commit (a full day moves it to the next day with room). Reverting
-several commits at once dates them all just after the branch tip.`,
+	return wrapper(opts, "revert", "Revert commits, each with a time from the daily schedule",
+		`Run git revert. Each revert commit takes a slot from the daily schedule, like
+gitdrop commit (a full day moves it to the next day with room). Reverting
+several commits makes one revert commit at a time, each scheduled in turn.
+Finishing a stopped revert with --continue also takes a slot.`,
 		func(s *session, args []string) error {
 			if hasAny(args, "--abort", "--quit", "--skip") {
 				return plain(s, append([]string{"revert"}, args...)...)
 			}
-			revs := positional(args)
-			single := len(revs) == 1 && !strings.Contains(revs[0], "..") &&
-				!hasAny(args, "--no-commit", "-n", "--continue")
-			if !single {
-				when := later(s.now, s.floorAfter("HEAD"))
-				return runRecorded(s, state.KindRevert, "gitdrop revert", 0, git.DateEnv(when), append([]string{"revert"}, args...)...)
+			if hasAny(args, "--no-commit", "-n") {
+				// Only the index changes; the commit made afterwards takes the slot.
+				return runRecorded(s, state.KindRevert, "gitdrop revert", 0, nil, append([]string{"revert"}, args...)...)
 			}
-			req := schedule.CommitRequest{RepositoryID: s.id, Now: s.now, NotBefore: s.floorAfter("HEAD")}
-			return scheduledCommit(s, scheduled{
-				req: req, kind: state.KindRevert,
-				build: func(slot time.Time) ([]string, []string) {
-					return append([]string{"revert"}, args...), git.DateEnv(slot)
-				},
-			})
+			if hasAny(args, "--continue") {
+				return revertOne(s, append([]string{"revert"}, args...))
+			}
+			flags, revs := splitRevs(args)
+			commits, err := revertOrder(s, revs)
+			if err != nil {
+				return err
+			}
+			for i, c := range commits {
+				err := revertOne(s, append(append([]string{"revert"}, flags...), c))
+				if err != nil && i < len(commits)-1 {
+					rest := make([]string, 0, len(commits)-i-1)
+					for _, id := range commits[i+1:] {
+						rest = append(rest, short(id))
+					}
+					fmt.Fprintf(s.opts.Err, "gitdrop: stopped at %s; still to revert: %s (after finishing this one, run gitdrop revert %s)\n",
+						short(c), strings.Join(rest, " "), strings.Join(rest, " "))
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return nil
 		})
+}
+
+// revertOne runs one revert that makes one commit, in a slot of its own.
+func revertOne(s *session, args []string) error {
+	req := schedule.CommitRequest{RepositoryID: s.id, Now: s.now, NotBefore: s.floorAfter("HEAD")}
+	return scheduledCommit(s, scheduled{
+		req: req, kind: state.KindRevert,
+		build: func(slot time.Time) ([]string, []string) { return args, git.DateEnv(slot) },
+	})
+}
+
+// splitRevs separates git revert's options from the revisions to revert.
+func splitRevs(args []string) (flags, revs []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return flags, append(revs, args[i+1:]...)
+		case valueOptions[a]:
+			flags = append(flags, a)
+			if i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		case strings.HasPrefix(a, "-"):
+			flags = append(flags, a)
+		default:
+			revs = append(revs, a)
+		}
+	}
+	return flags, revs
+}
+
+// revertOrder lists the commits git revert would revert, in its order: the
+// commits named, in the order given, or, when a range is given, every commit
+// in it, newest first.
+func revertOrder(s *session, revs []string) ([]string, error) {
+	if len(revs) == 0 {
+		return nil, UsageError("name the commits to revert")
+	}
+	args := []string{"rev-list", "--no-walk=unsorted"}
+	for _, r := range revs {
+		if strings.Contains(r, "..") || strings.HasPrefix(r, "^") {
+			args = []string{"rev-list"} // a range: git walks it
+			break
+		}
+	}
+	res, err := s.opts.Git.Run(s.ctx, s.repo.Root, append(append(args, revs...), "--")...)
+	if err != nil {
+		return nil, GitError("cannot list the commits to revert", err)
+	}
+	ids := strings.Fields(string(res.Stdout))
+	if len(ids) == 0 {
+		return nil, UsageError("there is nothing to revert in " + strings.Join(revs, " "))
+	}
+	return ids, nil
 }
 
 func newPullCommand(opts Options) *cobra.Command {

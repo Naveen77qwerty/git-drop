@@ -47,7 +47,7 @@ func allocateNatural(req CommitRequest, p Policy, occ occupancy, now, today, sta
 	// A forced or exempt commit does not count, so it takes no slot: it
 	// keeps the real time, or one second after the commit it builds on.
 	if req.Force || (first.Equal(today) && !full) {
-		return finish(req, p, occ, now, first, reason, start, full), nil
+		return finish(req, p, occ, now, first, reason, occ.free(start), full), nil
 	}
 	if first.Equal(today) {
 		first = today.AddDate(0, 0, 1)
@@ -99,7 +99,7 @@ func allocateRequested(req CommitRequest, p Policy, occ occupancy, now, today, f
 			return Allocation{}, beforeParent(at, floor)
 		}
 	case d.Equal(today) && d.Equal(dayStart(start)):
-		at = start // today without a time: keep the real time (or the parent's)
+		at = occ.free(start) // today without a time: keep the real time (or the parent's)
 	default:
 		var err error
 		if at, err = firstFreeSlotFrom(d, start, p, occ); err != nil {

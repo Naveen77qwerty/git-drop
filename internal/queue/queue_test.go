@@ -307,6 +307,45 @@ func TestUsageItems(t *testing.T) {
 	}
 }
 
+// A commit dated earlier than its parent (a plain commit, or a rebased one,
+// on top of a commit scheduled for later) must not hide the parent from the
+// count. Plain `git log --since` stops walking at the first commit older
+// than the window, and would.
+func TestUsageSeesNewerCommitsBehindOlderOnes(t *testing.T) {
+	r := setup(t)
+	r.CommitFileAt("a.txt", "a\n", "scheduled", now.Add(time.Hour))
+	r.CommitFileAt("b.txt", "b\n", "made earlier", now.Add(-72*time.Hour))
+	items, err := UsageItems(bg, repoFor(r), state.NewQueue(), "author@example.com", now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !items[0].ScheduledAt.Equal(now.Add(time.Hour)) {
+		t.Errorf("items = %+v, want only the scheduled commit", items)
+	}
+}
+
+// A commit whose committer date is older than the window but whose author
+// date is today still counts if the queue knows it (a scheduled commit
+// rebased with plain Git gets committer date "now").
+func TestUsageCountsQueuedCommitsOutsideTheCommitterWindow(t *testing.T) {
+	r := setup(t)
+	r.GitEnv([]string{"GIT_AUTHOR_DATE=" + now.Add(time.Hour).Format(time.RFC3339), "GIT_COMMITTER_DATE=" + now.Add(-72*time.Hour).Format(time.RFC3339)},
+		"commit", "-q", "--allow-empty", "-m", "rebased")
+	c, err := git.ReadCommit(bg, git.NewRunner(), r.Dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := state.NewQueue()
+	q.Append(state.Entry{Kind: state.KindCommit, State: state.EntryPushed, CommitID: c.ID, Key: KeyOf(c), ScheduledAt: c.Latest(), CreatedAt: now})
+	items, err := UsageItems(bg, repoFor(r), q, "author@example.com", now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !items[0].ScheduledAt.Equal(now.Add(time.Hour)) || items[0].Force {
+		t.Errorf("items = %+v, want the rebased commit, counted once", items)
+	}
+}
+
 func TestUsageInAnEmptyRepository(t *testing.T) {
 	r := testutil.NewRepo(t)
 	items, err := UsageItems(bg, repoFor(r), state.NewQueue(), "author@example.com", now, false)

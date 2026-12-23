@@ -38,7 +38,11 @@ func Exempt(subject string) bool {
 // (the commit an amend is about to replace).
 func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now time.Time, includeHead bool, exclude ...state.Key) ([]schedule.LedgerItem, error) {
 	since := now.UTC().Truncate(24 * time.Hour).Add(-usageWindow)
-	args := []string{"--no-merges", "--since=" + since.Format(time.RFC3339), "--branches", "--remotes"}
+	// --since-as-filter, not --since: --since stops walking at the first
+	// commit older than the window, so a commit dated before its parent (a
+	// plain or rebased commit on top of one scheduled for later) would hide
+	// the parent from the count.
+	args := []string{"--no-merges", "--since-as-filter=" + since.Format(time.RFC3339), "--branches", "--remotes"}
 	if includeHead {
 		args = append(args, "HEAD")
 	}
@@ -71,6 +75,24 @@ func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now ti
 			ScheduledAt:  c.AuthorDate.UTC(),
 			Status:       schedule.StatusCommitted,
 			Force:        forced[k] || Exempt(c.Subject),
+		})
+	}
+	// The queue remembers every commit it has seen leave this clone, by key
+	// and author time. That covers the commits the window above misses:
+	// Git filters by committer date, and a commit rewritten with plain Git
+	// (a rebasing pull, say) can have a committer date long before its
+	// scheduled author date.
+	for _, e := range q.Entries {
+		if (e.State != state.EntryQueued && e.State != state.EntryPushed) || e.Merge || e.Kind == state.KindMerge || e.Key.AuthorUnix < since.Unix() ||
+			!strings.EqualFold(e.Key.Email, email) || seen[e.Key] {
+			continue
+		}
+		seen[e.Key] = true
+		items = append(items, schedule.LedgerItem{
+			RepositoryID: r.ID,
+			ScheduledAt:  time.Unix(e.Key.AuthorUnix, 0).UTC(),
+			Status:       schedule.StatusCommitted,
+			Force:        e.Forced || Exempt(e.Key.Subject),
 		})
 	}
 	for _, e := range q.Entries {

@@ -96,6 +96,13 @@ func runCommit(cmd *cobra.Command, opts Options, args []string, force bool) erro
 		return amendInPlace(s, p)
 	case s.repo.Merging:
 		return concludeMerge(s, p)
+	case nothingToCommit(s, p):
+		// Let Git say so, without taking a slot or asking for a date.
+		code, err := s.rawRun(nil, append([]string{"commit"}, p.GitArgs...)...)
+		if err != nil {
+			return err
+		}
+		return ExitStatus(code)
 	}
 
 	kind, reason := state.KindCommit, ""
@@ -125,6 +132,26 @@ func runCommit(cmd *cobra.Command, opts Options, args []string, force bool) erro
 			return append([]string{"commit", "--date=" + d}, p.GitArgs...), []string{"GIT_AUTHOR_DATE=" + d, "GIT_COMMITTER_DATE=" + d}
 		},
 	})
+}
+
+// nothingToCommit reports whether a plain new commit has nothing to record:
+// nothing staged, and with -a no tracked change either. When the command line
+// picks the changes itself (pathspecs, -p, ...) only Git can tell, so it is
+// left to Git.
+func nothingToCommit(s *session, p gitargs.Commit) bool {
+	if p.Amend || p.AllowEmpty || p.Selects {
+		return false
+	}
+	// git diff --quiet exits 1 when there are changes; any other failure
+	// also counts as "changed", so Git gets to decide.
+	changed := func(args ...string) bool {
+		_, err := s.opts.Git.Run(s.ctx, s.repo.Root, args...)
+		return err != nil
+	}
+	if changed("diff", "--cached", "--quiet") {
+		return false
+	}
+	return !p.All || !changed("diff", "--quiet")
 }
 
 // commitState refuses repository states in which gitdrop cannot schedule a
@@ -170,10 +197,11 @@ func scheduledCommit(s *session, sc scheduled) error {
 	oldHead := s.head()
 	var seq int64
 	var alloc schedule.Allocation
+	var hold *os.File // the reservation's lock, held until Git is done
 	prompted := false
 	for {
 		var allocErr error
-		err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		err := s.withQueue(func(st *state.Store, q *state.Queue, _ queue.Snapshot) error {
 			items, err := s.usage(*q, sc.exclude...)
 			if err != nil {
 				return err
@@ -198,6 +226,11 @@ func scheduledCommit(s *session, sc scheduled) error {
 				PID: os.Getpid(), CreatedAt: s.now, UpdatedAt: s.now,
 			})
 			seq = e.Seq
+			f, err := st.HoldReservation(s.id, seq)
+			if err != nil {
+				return StateError("cannot lock the reservation", err)
+			}
+			hold = f
 			return nil
 		})
 		switch {
@@ -223,10 +256,11 @@ func scheduledCommit(s *session, sc scheduled) error {
 	}
 
 	args, env := sc.build(alloc.ScheduledAt)
-	code, runErr := s.rawRun(env, args...)
+	code, runErr := s.rawRunHolding(hold, env, args...)
 
 	var final state.Entry
 	err = s.locked(func(st *state.Store) error {
+		st.DropReservation(s.id, seq, hold)
 		q, err := st.LoadQueue(s.id)
 		if err != nil {
 			return err
@@ -250,7 +284,7 @@ func scheduledCommit(s *session, sc scheduled) error {
 			}
 			final = *e
 		}
-		if _, err := queue.Sync(s.ctx, s.queueRepo(), &q, s.now); err != nil {
+		if _, err := queue.Sync(s.ctx, s.queueRepo(st), &q, s.now); err != nil {
 			return GitError("cannot read the repository's commits", err)
 		}
 		return st.SaveQueue(s.id, q)
@@ -410,7 +444,7 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 				}
 			}
 		}
-		if _, err := queue.Sync(s.ctx, s.queueRepo(), &q, s.now); err != nil {
+		if _, err := queue.Sync(s.ctx, s.queueRepo(st), &q, s.now); err != nil {
 			return GitError("cannot read the repository's commits", err)
 		}
 		for i := range q.Entries {

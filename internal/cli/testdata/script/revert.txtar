@@ -20,3 +20,28 @@ stderr '#3 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 2 on 2026-12-23
 exec gitdrop queue
 stdout '#2 .* revert +Revert "bad change"'
 stdout '#3 .* waiting +revert +Reapply "bad change"'
+
+# Reverting several commits makes one revert commit at a time, each with its
+# own slot: tomorrow has one slot left, so the second goes to the day after.
+exec gitdrop revert --no-edit HEAD~2..HEAD
+stderr '#4 queued for 2026-12-23 01:00 UTC \(after the commit it builds on; 2 of 2 on 2026-12-23\)'
+stderr '#5 queued for 2026-12-24 00:00 UTC \(2026-12-23 is full; 1 of 2 on 2026-12-24\)'
+
+# A revert that stops on a conflict takes its slot when it is finished.
+edit c.txt one
+exec git add c.txt
+exec gitdrop commit -qam 'c one'
+cp $WORK/c-two c.txt
+exec gitdrop commit -qam 'c two'
+! exec gitdrop revert --no-edit HEAD~1
+cp $WORK/c-resolved c.txt
+exec git add c.txt
+exec gitdrop revert --continue --no-edit
+stderr '#9 queued for 2026-12-25 01:00 UTC \(after the commit it builds on; 2 of 2 on 2026-12-25\)'
+exec git log -1 --format=%s
+stdout '^Revert "c one"$'
+
+-- c-two --
+two
+-- c-resolved --
+resolved

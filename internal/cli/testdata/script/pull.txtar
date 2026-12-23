@@ -29,8 +29,10 @@ exec gitdrop commit --date 2026-12-23 -qm 'local for tomorrow'
 exec gitdrop pull -q --no-rebase --no-edit
 exec git log -1 --format='%s|%ad|%cd' --date=iso-strict
 stdout '^Merge branch .main. of .*\|2026-12-23T00:00:01Z\|2026-12-23T00:00:01Z$'
+# The local commit alone would overwrite the other commit on the remote, so
+# the first thing that can leave is the merge, a second later.
 exec gitdrop push
-stdout '^main: nothing ready yet; 2 commits wait, next at 2026-12-23 00:00 UTC$'
+stdout '^main: nothing ready yet; 2 commits wait, next at 2026-12-23 00:00:01 UTC$'
 
 # Start over with a rebasing pull.
 exec git reset -q --hard HEAD^1

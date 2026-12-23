@@ -17,7 +17,7 @@ func TestParseCommit(t *testing.T) {
 	}{
 		{"plain message", []string{"-m", "hello"}, Commit{GitArgs: []string{"-m", "hello"}, Message: true}},
 		{"message that looks like an option", []string{"-m", "--amend"}, Commit{GitArgs: []string{"-m", "--amend"}, Message: true}},
-		{"cluster with value", []string{"-am", "msg"}, Commit{GitArgs: []string{"-am", "msg"}, Message: true}},
+		{"cluster with value", []string{"-am", "msg"}, Commit{GitArgs: []string{"-am", "msg"}, Message: true, All: true}},
 		{"attached value", []string{"-mfoo"}, Commit{GitArgs: []string{"-mfoo"}, Message: true}},
 		{"gitdrop date and time", []string{"--date", "2026-12-25", "--at=09:30", "-m", "x"},
 			Commit{GitArgs: []string{"-m", "x"}, Date: &d, At: &at, Message: true}},
@@ -37,11 +37,11 @@ func TestParseCommit(t *testing.T) {
 		{"optional gpg key stays attached", []string{"-S", "-m", "x"}, Commit{GitArgs: []string{"-S", "-m", "x"}, Message: true}},
 		{"unified takes a value", []string{"-v", "-U", "5", "-m", "x"}, Commit{GitArgs: []string{"-v", "-U", "5", "-m", "x"}, Message: true}},
 		{"long value separate", []string{"--author", "A <a@x>", "-m", "x"}, Commit{GitArgs: []string{"--author", "A <a@x>", "-m", "x"}, Message: true}},
-		{"pathspec after dashes", []string{"-m", "x", "--", "--amend"}, Commit{GitArgs: []string{"-m", "x", "--", "--amend"}, Message: true}},
+		{"pathspec after dashes", []string{"-m", "x", "--", "--amend"}, Commit{GitArgs: []string{"-m", "x", "--", "--amend"}, Message: true, Selects: true}},
 		{"unknown option passes", []string{"--frobnicate", "-m", "x"}, Commit{GitArgs: []string{"--frobnicate", "-m", "x"}, Message: true}},
 		{"ambiguous abbreviation passes", []string{"--a"}, Commit{GitArgs: []string{"--a"}}},
 		{"no-verify", []string{"-n", "--no-verify", "-m", "x"}, Commit{GitArgs: []string{"-n", "--no-verify", "-m", "x"}, Message: true}},
-		{"pathspec", []string{"-m", "x", "file.txt"}, Commit{GitArgs: []string{"-m", "x", "file.txt"}, Message: true}},
+		{"pathspec", []string{"-m", "x", "file.txt"}, Commit{GitArgs: []string{"-m", "x", "file.txt"}, Message: true, Selects: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,5 +84,27 @@ func TestParseTimeOfDay(t *testing.T) {
 	}
 	if _, err := ParseTimeOfDay("9am"); err == nil {
 		t.Error("9am accepted")
+	}
+}
+
+func TestWhatToCommit(t *testing.T) {
+	for _, tc := range []struct {
+		args                     []string
+		all, allowEmpty, selects bool
+	}{
+		{[]string{"-m", "x"}, false, false, false},
+		{[]string{"-am", "x"}, true, false, false},
+		{[]string{"-ma"}, false, false, false}, // "a" is -m's value
+		{[]string{"--all", "-m", "x"}, true, false, false},
+		{[]string{"--allow-empty", "-m", "x"}, false, true, false},
+		{[]string{"-m", "x", "file.txt"}, false, false, true},
+		{[]string{"-m", "x", "--", "file.txt"}, false, false, true},
+		{[]string{"-p"}, false, false, true},
+		{[]string{"--only", "-m", "x"}, false, false, true},
+	} {
+		c, err := ParseCommit(tc.args)
+		if err != nil || c.All != tc.all || c.AllowEmpty != tc.allowEmpty || c.Selects != tc.selects {
+			t.Errorf("%v: all=%v allowEmpty=%v selects=%v err=%v", tc.args, c.All, c.AllowEmpty, c.Selects, err)
+		}
 	}
 }

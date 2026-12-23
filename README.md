@@ -21,7 +21,7 @@ Implemented command families:
 
 ## Install and run from source
 
-Requirements: Go 1.25 or newer and Git 2.40 or newer (gitdrop merges pull requests with `git merge-tree --write-tree`). The prototype is developed and tested on Linux.
+Requirements: Go 1.25 or newer and Git 2.41 or newer (gitdrop counts commits with `git log --since-as-filter` and merges pull requests with `git merge-tree --write-tree`). The prototype is developed and tested on Linux.
 
 ```sh
 go install ./cmd/gitdrop

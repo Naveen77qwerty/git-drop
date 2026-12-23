@@ -140,7 +140,9 @@ type Entry struct {
 	Reason      string    `json:"reason,omitempty"`
 	// Forced commits occupy their slot but do not count toward the daily limit.
 	Forced bool `json:"forced,omitempty"`
-	PR     int  `json:"pr,omitempty"` // local pull request that produced it
+	// Merge commits never count toward the daily limit.
+	Merge bool `json:"merge,omitempty"`
+	PR    int  `json:"pr,omitempty"` // local pull request that produced it
 	// PID owns a reservation; a reservation whose process is gone is resolved
 	// on the next run.
 	PID int `json:"pid,omitempty"`

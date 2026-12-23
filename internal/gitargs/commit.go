@@ -61,6 +61,12 @@ type Commit struct {
 	DryRun      bool // --dry-run (and the status-format options that imply it)
 	Help        bool // -h/--help
 	Message     bool // a message source was given (-m, -F, -C, -c, --fixup, --squash)
+	All         bool // -a/--all: commit every tracked change
+	AllowEmpty  bool // --allow-empty
+	// Selects is set when the command line picks what to commit itself
+	// (pathspecs, -i, -o, -p, --interactive, --pathspec-from-file), so only
+	// Git can tell whether there is anything to commit.
+	Selects bool
 }
 
 // ParseCommit parses the arguments of `gitdrop commit`.
@@ -72,6 +78,7 @@ func ParseCommit(args []string) (Commit, error) {
 		switch {
 		case a == "--":
 			c.GitArgs = append(c.GitArgs, args[i:]...)
+			c.Selects = c.Selects || i+1 < len(args)
 			i = len(args)
 		case a == "--at" || strings.HasPrefix(a, "--at="):
 			v, next, err := value(args, i, "--at")
@@ -113,6 +120,7 @@ func ParseCommit(args []string) (Commit, error) {
 			i = next
 		default:
 			c.GitArgs = append(c.GitArgs, a) // pathspec
+			c.Selects = true
 		}
 	}
 	return c, c.setSchedule(date, at)
@@ -141,6 +149,12 @@ func (c *Commit) noteLong(opt string, negated bool) {
 		c.Message = c.Message || !negated
 	case "reset-author":
 		c.ResetAuthor = !negated
+	case "all":
+		c.All = !negated
+	case "allow-empty":
+		c.AllowEmpty = !negated
+	case "include", "only", "patch", "interactive", "pathspec-from-file":
+		c.Selects = c.Selects || !negated
 	case "dry-run", "short", "porcelain", "long":
 		// --short, --porcelain and --long imply --dry-run.
 		c.DryRun = c.DryRun || !negated
@@ -166,6 +180,10 @@ func (c *Commit) shortCluster(args []string, i int) (int, error) {
 			c.Message = true
 		case 'h':
 			c.Help = true
+		case 'a':
+			c.All = true
+		case 'i', 'o', 'p':
+			c.Selects = true
 		}
 		switch kind {
 		case reqArg:

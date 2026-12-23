@@ -51,3 +51,15 @@ func newOccupancy(items []LedgerItem, repositoryID string) occupancy {
 }
 
 func (o occupancy) count(d time.Time) int { return o.counts[dayStart(d)] }
+
+// free returns the first second at or after t that no entry occupies, so no
+// two commits in a repository get the same author second (it is how a commit
+// is found again after a crash).
+func (o occupancy) free(t time.Time) time.Time {
+	for {
+		if _, taken := o.used[t]; !taken {
+			return t
+		}
+		t = t.Add(time.Second)
+	}
+}

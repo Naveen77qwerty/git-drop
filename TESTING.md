@@ -7,7 +7,7 @@ is worth reporting (see [When something looks wrong](#when-something-looks-wrong
 
 ## 1. Install
 
-Needs Go 1.25+ and Git 2.40+.
+Needs Go 1.25+ and Git 2.41+.
 
 ```sh
 go install ./cmd/gitdrop     # from this checkout; lands in $(go env GOPATH)/bin
@@ -192,8 +192,6 @@ State lives in `~/.local/state/gitdrop/` (`registry.json`, and
   (plan.md, Task 4.4).
 - A squash-merged pull request's commits count twice until the branch is
   deleted (`gitdrop pr merge N --squash -d` avoids it).
-- Reverting several commits in one command dates them all just after the
-  branch tip instead of scheduling each one.
 - A rebase keeps each commit's time, so a rebased commit can be dated before
   its new parent; it still leaves only together with that parent.
 - In a repository without a remote, entries older than a branch's 50 newest

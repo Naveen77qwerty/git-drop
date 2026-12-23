@@ -52,6 +52,16 @@ type Repo struct {
 	Runner *git.Runner
 	Dir    string // any directory in the working tree
 	ID     string // gitdrop.id
+	// ReservationAlive reports whether a reservation's owner is still at
+	// work. Nil judges by its process ID.
+	ReservationAlive func(state.Entry) bool
+}
+
+func (r Repo) reservationAlive(e state.Entry) bool {
+	if r.ReservationAlive != nil {
+		return r.ReservationAlive(e)
+	}
+	return Alive(e.PID)
 }
 
 // Lane is one branch's outgoing commits.
@@ -61,7 +71,19 @@ type Lane struct {
 	RemoteRef string // destination on the remote, e.g. refs/heads/main
 	Commits   []LaneCommit
 	Truncated bool // older outgoing commits exist but were not read
+	// Base is the remote branch's tip, as last fetched; empty for a branch
+	// the remote does not have. A push must keep it (a fast-forward), so
+	// only lane commits that contain it may be pushed.
+	Base   string
+	onBase map[string]bool
 }
+
+// pushable reports whether pushing id would fast-forward the remote branch.
+func (l Lane) pushable(id string) bool { return l.Base == "" || l.onBase[id] }
+
+// Diverged reports whether the remote branch has commits the local branch
+// does not: nothing can be pushed until they are merged or rebased in.
+func (l Lane) Diverged() bool { return l.Base != "" && len(l.Commits) > 0 && !l.onBase[l.Branch.Tip] }
 
 // LaneCommit is one outgoing commit with what the queue knows about it.
 type LaneCommit struct {
@@ -73,6 +95,8 @@ type LaneCommit struct {
 	PR     int
 	Due    bool // its time has come
 	Ready  bool // due, and every earlier commit in the lane is ready
+
+	eligible bool // due, with every lane parent eligible (fast-forward or not)
 }
 
 // Snapshot is a repository's lanes at one moment.
@@ -122,6 +146,10 @@ func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot,
 		return Snapshot{}, err
 	}
 	def := DefaultRemote(remotes)
+	tracking, err := git.TrackingRefs(ctx, r.Runner, r.Dir, "")
+	if err != nil {
+		return Snapshot{}, err
+	}
 
 	snap := Snapshot{Now: now}
 	outgoing := map[string]git.Commit{}
@@ -152,6 +180,24 @@ func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot,
 		for _, c := range commits {
 			outgoing[c.ID] = c
 			lane.Commits = append(lane.Commits, LaneCommit{Commit: c})
+		}
+		if lane.Remote != "" && len(lane.Commits) > 0 {
+			ref := b.TrackingRef
+			if ref == "" || b.Remote != lane.Remote {
+				ref = "refs/remotes/" + lane.Remote + "/" + strings.TrimPrefix(lane.RemoteRef, "refs/heads/")
+			}
+			if lane.Base = tracking[ref]; lane.Base != "" {
+				// The lane commits that contain the remote tip: descendants
+				// of it, on the way to the branch tip.
+				res, err := r.Runner.Run(ctx, r.Dir, "rev-list", "--ancestry-path", lane.Base+".."+b.Tip)
+				if err != nil {
+					return Snapshot{}, err
+				}
+				lane.onBase = map[string]bool{}
+				for _, id := range strings.Fields(string(res.Stdout)) {
+					lane.onBase[id] = true
+				}
+			}
 		}
 		snap.Lanes = append(snap.Lanes, lane)
 	}
@@ -188,7 +234,7 @@ func reconcile(ctx context.Context, r Repo, q *state.Queue, outgoing map[string]
 		e := &q.Entries[i]
 		switch e.State {
 		case state.EntryReserved:
-			if Alive(e.PID) {
+			if r.reservationAlive(*e) {
 				continue
 			}
 			// The process that reserved the slot is gone. Its commit, if it
@@ -228,10 +274,11 @@ func reconcile(ctx context.Context, r Repo, q *state.Queue, outgoing map[string]
 }
 
 func refresh(e *state.Entry, c git.Commit, now time.Time) {
-	if e.CommitID == c.ID && e.Key == KeyOf(c) && e.ScheduledAt.Equal(c.Latest().UTC()) {
+	merge := len(c.Parents) > 1
+	if e.CommitID == c.ID && e.Key == KeyOf(c) && e.ScheduledAt.Equal(c.Latest().UTC()) && e.Merge == merge {
 		return
 	}
-	e.CommitID, e.Key, e.ScheduledAt, e.UpdatedAt = c.ID, KeyOf(c), c.Latest().UTC(), now
+	e.CommitID, e.Key, e.ScheduledAt, e.Merge, e.UpdatedAt = c.ID, KeyOf(c), c.Latest().UTC(), merge, now
 }
 
 func findReserved(outgoing map[string]git.Commit, claimed map[string]bool, k state.Key) string {
@@ -288,7 +335,7 @@ func adopt(q *state.Queue, lanes []Lane, claimed map[string]bool, now time.Time)
 			}
 			q.Append(state.Entry{
 				Kind: kind, State: state.EntryQueued, Branch: l.Branch.Name,
-				CommitID: c.ID, Key: KeyOf(c.Commit), ScheduledAt: c.Latest().UTC(),
+				CommitID: c.ID, Key: KeyOf(c.Commit), ScheduledAt: c.Latest().UTC(), Merge: len(c.Parents) > 1,
 				Reason: "made outside gitdrop", CreatedAt: now, UpdatedAt: now,
 			})
 		}
@@ -353,14 +400,16 @@ func annotate(q *state.Queue, lanes []Lane, now time.Time) {
 				}
 			}
 			eligible[c.ID] = ok
+			c.eligible = ok
 		}
 		// Ready: what pushing sends now. The branch only ever moves along
 		// its own (first-parent) history, so that is the newest eligible
-		// commit on the tip's first-parent chain, with its history.
+		// commit on the tip's first-parent chain, with its history, that
+		// fast-forwards the remote branch.
 		chain := l.firstParentChain()
 		sendable := map[string]bool{}
 		for _, id := range chain {
-			if eligible[id] {
+			if eligible[id] && l.pushable(id) {
 				sendable = l.ancestry(id)
 				break
 			}
@@ -425,6 +474,28 @@ func (l Lane) PushTarget() (id string, count int) {
 	return "", 0
 }
 
+// Overwriting returns the lane as seen by a push that may overwrite the
+// remote branch (--force-with-lease, after an amend or rebase): the remote
+// tip no longer has to be kept, so the newest eligible commit on the tip's
+// first-parent chain is ready, with its history.
+func (l Lane) Overwriting() Lane {
+	out := l
+	out.Base, out.onBase = "", nil
+	out.Commits = append([]LaneCommit(nil), l.Commits...)
+	byID := l.byID()
+	sendable := map[string]bool{}
+	for _, id := range l.firstParentChain() {
+		if byID[id].eligible {
+			sendable = l.ancestry(id)
+			break
+		}
+	}
+	for i := range out.Commits {
+		out.Commits[i].Ready = sendable[out.Commits[i].ID]
+	}
+	return out
+}
+
 // NextAt returns when pushing can next send more of the lane: the moment the
 // next commit up the tip's first-parent chain, and everything it needs that
 // has not been sent, is due. It is zero when nothing waits.
@@ -432,11 +503,13 @@ func (l Lane) NextAt() time.Time {
 	chain := l.firstParentChain()
 	byID := l.byID()
 	next := ""
-	for i, id := range chain {
+	for _, id := range chain {
 		if byID[id].Ready {
 			break
 		}
-		next = chain[i]
+		if l.pushable(id) {
+			next = id
+		}
 	}
 	if next == "" {
 		return time.Time{}

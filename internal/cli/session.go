@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -125,8 +126,21 @@ func (s *session) locked(fn func(*state.Store) error) error {
 	return err
 }
 
-func (s *session) queueRepo() queue.Repo {
-	return queue.Repo{Runner: s.opts.Git, Dir: s.repo.Root, ID: s.id}
+// queueRepo is the repository as the queue sees it. With st (the state lock
+// held), reservations are judged by their locks.
+func (s *session) queueRepo(st ...*state.Store) queue.Repo {
+	r := queue.Repo{Runner: s.opts.Git, Dir: s.repo.Root, ID: s.id}
+	if len(st) == 1 && st[0] != nil {
+		store := st[0]
+		r.ReservationAlive = func(e state.Entry) bool {
+			alive, known := store.ReservationAlive(s.id, e.Seq)
+			if !known {
+				return queue.Alive(e.PID)
+			}
+			return alive
+		}
+	}
+	return r
 }
 
 // withQueue loads the queue, reconciles it with the repository, runs fn and
@@ -137,7 +151,7 @@ func (s *session) withQueue(fn func(st *state.Store, q *state.Queue, snap queue.
 		if err != nil {
 			return err
 		}
-		snap, err := queue.Sync(s.ctx, s.queueRepo(), &q, s.now)
+		snap, err := queue.Sync(s.ctx, s.queueRepo(st), &q, s.now)
 		if err != nil {
 			return GitError("cannot read the repository's commits", err)
 		}
@@ -222,10 +236,19 @@ func later(a, b time.Time) time.Time {
 // gitdrop's now as its committer date, unless env sets one.
 // (rebase --committer-date-is-author-date still wins over this.)
 func (s *session) rawRun(env []string, args ...string) (int, error) {
+	return s.rawRunHolding(nil, env, args...)
+}
+
+// rawRunHolding is rawRun handing Git a lock file to hold while it runs.
+func (s *session) rawRunHolding(lock *os.File, env []string, args ...string) (int, error) {
 	if !hasEnv(env, "GIT_COMMITTER_DATE") {
 		env = append(env, "GIT_COMMITTER_DATE="+git.FormatDate(s.now))
 	}
-	code, err := s.opts.Git.RunInteractive(s.ctx, s.dir, gitIO(s.opts), env, args...)
+	streams := gitIO(s.opts)
+	if lock != nil {
+		streams.ExtraFiles = []*os.File{lock}
+	}
+	code, err := s.opts.Git.RunInteractive(s.ctx, s.dir, streams, env, args...)
 	if err != nil {
 		return code, GitError("cannot run git", err)
 	}
@@ -283,7 +306,7 @@ func (s *session) claimNew(q *state.Queue, branch, old, new string, onlyMerges b
 		}
 		q.Append(state.Entry{
 			Kind: kind, State: state.EntryQueued, Branch: branch, CommitID: c.ID,
-			Key: queue.KeyOf(c), ScheduledAt: c.Latest().UTC(), Reason: "made outside gitdrop",
+			Key: queue.KeyOf(c), ScheduledAt: c.Latest().UTC(), Merge: len(c.Parents) > 1, Reason: "made outside gitdrop",
 			CreatedAt: s.now, UpdatedAt: s.now,
 		})
 	}
