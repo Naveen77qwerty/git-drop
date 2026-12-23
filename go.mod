@@ -5,6 +5,7 @@ go 1.25
 require (
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/term v0.25.0
 )
 
 require (

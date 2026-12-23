@@ -11,6 +11,7 @@ import (
 	"github.com/Naveen77qwerty/git-drop/internal/config"
 	"github.com/Naveen77qwerty/git-drop/internal/git"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // DefaultVersion is reported when no version is injected at build time.
@@ -79,14 +80,11 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// isTerminal reports whether r is a character device (a terminal).
+// isTerminal reports whether r is a terminal. (Being a character device is not
+// enough: /dev/null is one, and IDEs run Git with it as stdin.)
 func isTerminal(r io.Reader) bool {
 	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 // dir returns the directory commands run in.

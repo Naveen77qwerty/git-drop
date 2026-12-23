@@ -339,7 +339,7 @@ func (s *session) askDate(req *schedule.CommitRequest, proposed schedule.Allocat
 		fmt.Fprintf(s.opts.Err, "Schedule for %s? [Enter = yes, YYYY-MM-DD [HH:MM] = another time, q = cancel]: ", fmtTime(proposed.ScheduledAt))
 		line, err := s.reader.ReadString('\n')
 		if err != nil && line == "" {
-			return WithHint(UsageError("no answer: commit canceled"), "give --date YYYY-MM-DD [--at HH:MM] to schedule without a prompt")
+			return WithHint(errors.New("no answer: commit canceled"), "give --date YYYY-MM-DD [--at HH:MM] to schedule without a prompt")
 		}
 		answer := strings.TrimSpace(line)
 		switch strings.ToLower(answer) {
@@ -392,12 +392,14 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 	if err != nil {
 		return err
 	}
+	var amended *state.Entry
 	err = s.locked(func(st *state.Store) error {
 		q, err := st.LoadQueue(s.id)
 		if err != nil {
 			return err
 		}
-		if newHead := s.head(); code == 0 && newHead != old.ID {
+		newHead := s.head()
+		if code == 0 && newHead != old.ID {
 			c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead)
 			if err != nil {
 				return err
@@ -411,10 +413,18 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 		if _, err := queue.Sync(s.ctx, s.queueRepo(), &q, s.now); err != nil {
 			return GitError("cannot read the repository's commits", err)
 		}
+		for i := range q.Entries {
+			if e := q.Entries[i]; e.State == state.EntryQueued && e.CommitID == newHead && newHead != old.ID {
+				amended = &e
+			}
+		}
 		return st.SaveQueue(s.id, q)
 	})
 	if err != nil {
 		return err
+	}
+	if amended != nil {
+		fmt.Fprintf(s.opts.Err, "gitdrop: #%d amended; still queued for %s (author date kept, so the count is unchanged)\n", amended.Seq, fmtTime(amended.ScheduledAt))
 	}
 	return ExitStatus(code)
 }

@@ -38,6 +38,23 @@ stdout '#1 .* feature'
 stdout '#3 .* urgent'
 ! stdout 'fixup!'
 
+# They take no slot either way. With the branch tip scheduled for a later day,
+# a fixup or forced commit goes one second after it, not to the next hourly
+# slot (and they still never count).
+edit a.txt 4
+exec gitdrop commit --date 2026-12-24 --at 03:00 -qam 'later work'
+stderr '#4 queued for 2026-12-24 03:00 UTC \(1 of 1 on 2026-12-24\)'
+edit a.txt 5
+exec gitdrop commit -qa --fixup HEAD
+stderr '#5 queued for 2026-12-24 03:00:01 UTC \(fixup: does not count\)'
+edit a.txt 6
+exec gitdrop force -qam 'urgent after later'
+stderr '#6 queued for 2026-12-24 03:00:02 UTC \(forced past the limit: 2026-12-24 already had 1 of 1\)'
+
+# An amend in place says what happened to the entry.
+exec gitdrop commit -q --amend -m 'urgent, reworded'
+stderr '^gitdrop: #6 amended; still queued for 2026-12-24 03:00:02 UTC \(author date kept, so the count is unchanged\)$'
+
 -- log.golden --
 urgent 2026-12-22T10:00:02Z
 feature 2026-12-22T10:00:00Z

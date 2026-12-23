@@ -38,24 +38,25 @@ func Allocate(req CommitRequest, items []LedgerItem, p Policy) (Allocation, erro
 }
 
 func allocateNatural(req CommitRequest, p Policy, occ occupancy, now, today, start time.Time) (Allocation, error) {
+	reason := ReasonNow
+	if start.After(now) {
+		reason = ReasonAfterParent
+	}
 	first := dayStart(start)
+	full := occ.count(first) >= p.Limit
+	// A forced or exempt commit does not count, so it takes no slot: it
+	// keeps the real time, or one second after the commit it builds on.
+	if req.Force || (first.Equal(today) && !full) {
+		return finish(req, p, occ, now, first, reason, start, full), nil
+	}
 	if first.Equal(today) {
-		full := occ.count(today) >= p.Limit
-		if !full || req.Force {
-			reason := ReasonNow
-			if start.After(now) {
-				reason = ReasonAfterParent
-			}
-			return finish(req, p, occ, now, today, reason, start, full), nil
-		}
 		first = today.AddDate(0, 0, 1)
 	}
 	// From here on every candidate day is after today: spread-out slots, the
 	// first at or after start.
 	for i, d := 0, first; i < MaxSearchDays; i, d = i+1, d.AddDate(0, 0, 1) {
 		full := occ.count(d) >= p.Limit
-		forcedHere := req.Force && d.Equal(dayStart(start))
-		if full && !forcedHere {
+		if full {
 			continue
 		}
 		at, err := firstFreeSlotFrom(d, start, p, occ)
@@ -69,7 +70,7 @@ func allocateNatural(req CommitRequest, p Policy, occ occupancy, now, today, sta
 		if d.Equal(dayStart(start)) && start.After(now) && !dayStart(now).Equal(d) {
 			reason = ReasonAfterParent
 		}
-		return finish(req, p, occ, now, d, reason, at, full), nil
+		return finish(req, p, occ, now, d, reason, at, false), nil
 	}
 	return Allocation{}, ErrHorizon
 }

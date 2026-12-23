@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -77,5 +78,19 @@ func TestRuntimeErrorDoesNotPrintUsage(t *testing.T) {
 	}
 	if strings.Contains(out.String()+errBuf.String(), "Usage:") {
 		t.Errorf("runtime error printed usage:\n%s%s", out.String(), errBuf.String())
+	}
+}
+
+func TestDevNullIsNotATerminal(t *testing.T) {
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if isTerminal(f) {
+		t.Error("/dev/null must not count as a terminal: a commit from an IDE would prompt and cancel")
+	}
+	if isTerminal(strings.NewReader("")) {
+		t.Error("a reader that is not a file is not a terminal")
 	}
 }

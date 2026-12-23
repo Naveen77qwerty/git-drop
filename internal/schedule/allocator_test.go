@@ -523,12 +523,19 @@ func TestParentOnAFullDayMovesToTheNextDayWithRoom(t *testing.T) {
 	}
 }
 
-func TestForceStaysOnTheParentsDay(t *testing.T) {
+// A forced or exempt commit takes no slot: with its parent on a later (full)
+// day it goes one second after the parent, not to the next hourly slot.
+func TestForceGoesJustAfterAParentOnALaterDay(t *testing.T) {
 	tomorrow := dayStart(now).AddDate(0, 0, 1)
 	items := fill(20, tomorrow)
-	a := mustAllocate(t, req(forced, notBefore(tomorrow.Add(time.Second))), items, policy)
-	if want := tomorrow.Add(time.Hour); !a.ScheduledAt.Equal(want) || !a.Bypassed {
-		t.Errorf("allocation = %+v, want %v", a, want)
+	floor := tomorrow.Add(3*time.Hour + time.Second)
+	a := mustAllocate(t, req(forced, notBefore(floor)), items, policy)
+	if !a.ScheduledAt.Equal(floor) || !a.Bypassed || a.Reason != ReasonAfterParent {
+		t.Errorf("full day: allocation = %+v, want %v, bypassed", a, floor)
+	}
+	a = mustAllocate(t, req(forced, notBefore(floor)), nil, policy)
+	if !a.ScheduledAt.Equal(floor) || a.Bypassed || a.Usage.Count != 0 {
+		t.Errorf("empty day: allocation = %+v, want %v, not counted", a, floor)
 	}
 }
 
