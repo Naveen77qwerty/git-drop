@@ -1,0 +1,73 @@
+# The pre-push guard in the harder cases: several refs in one push, force
+# pushes, deletions, pushing to a URL, plain commits dated in the future, and
+# input it cannot read (refused: the guard fails closed). gitdrop push to an
+# unknown remote fails, and a branch whose remote copy was deleted is pushed
+# again as new.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+
+exec git switch -q -c side
+edit s.txt side
+exec git add s.txt
+exec gitdrop commit -qm side-now
+exec git switch -q main
+edit a.txt later
+exec gitdrop commit --date 2026-12-24 -qam later
+
+# One unsafe ref stops the whole push: the safe one is not sent either.
+! exec git push -q origin main side
+stderr 'refusing to push 1 commit scheduled for later'
+! exec git --git-dir=$WORK/remote.git rev-parse -q --verify refs/heads/side
+
+# --force does not get around it.
+! exec git push -q --force origin main
+stderr 'refusing to push'
+
+# Pushing to a URL instead of a remote name is checked too.
+! exec git push -q $WORK/remote.git main:refs/heads/url
+stderr 'refusing to push'
+
+# A commit dated in the future with plain Git is held back like any other.
+exec git switch -q side
+edit s.txt plain
+exec git add s.txt
+gitat 2026-12-30T12:00:00Z commit -qm plain-future
+! exec git push -q origin side
+stderr 'plain-future'
+exec git reset -q --hard HEAD~1
+exec git push -q origin side
+
+# Deleting a remote branch sends nothing and is allowed.
+exec git push -q origin --delete side
+! exec git --git-dir=$WORK/remote.git rev-parse -q --verify refs/heads/side
+
+# Input the hook cannot read is refused; empty input is a push of nothing.
+stdin $WORK/empty
+exec gitdrop __pre-push origin
+stdin $WORK/garbled
+! exec gitdrop __pre-push origin
+stderr 'cannot read the pre-push input line "not a ref line"; refusing to push'
+
+# gitdrop push to a remote that does not exist fails with Git's message.
+! exec gitdrop push nosuch side
+stderr 'nosuch'
+
+# The remote copy of side was deleted (and pruned here): gitdrop push sends
+# the branch again as new.
+exec git fetch -q --prune origin
+exec gitdrop push origin side
+stdout 'side: pushed 1 commit to origin/side'
+exec git --git-dir=$WORK/remote.git log --format=%s side
+stdout '^side-now$'
+
+-- empty --
+-- garbled --
+not a ref line

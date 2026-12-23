@@ -93,6 +93,7 @@ Planting a bug in the pre-push hook, and separately one in the allocator, made e
 ### Hooks and inspection (2026-12-23)
 
 27. **The hook carries its own checksum.** Its last line is the SHA-256 of the lines above it, so an edited hook is recognised without the registry. A registry hash would be lost when `uninstall` unregisters the repository, and the next `setup` would then overwrite the edit. A marked hook without the line (from older gitdrop) counts as gitdrop's. A symbolic link at the hook path is never gitdrop's: it is not replaced, removed or followed.
+28. **`stash`, `am` and `commit-tree` stay pass-through.** A stash is not on a branch, so it never counts or leaves. `am` keeps each patch's author and date: other people's patches do not count, and your own count on their original days. `commit-tree` is plumbing; `gitdrop pr` already uses it with explicit dates. The gap is `am --ignore-date`: its commits are dated now, counted, and not scheduled, like any plain commit. The README says so.
 
 ### Not built as planned (deviations)
 
@@ -474,10 +475,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 **Files:** Add `internal/schedule/plan.go` and tests.
 
-- [ ] Define batch requests and allocations in a stable order: sort by request order then repository ID and request ID where needed.
-- [ ] Plan against an in-memory copy of the ledger; do not persist reservations.
-- [ ] Return per-item success/refusal and resulting daily usage; a single invalid request should not hide results for remaining requests unless the whole plan is structurally invalid.
-- [ ] Test repeated plans produce identical output and leave supplied input unchanged.
+(Superseded: `gitdrop plan N` calls `Allocate` N times against an in-memory copy of the ledger and persists nothing, and caps are per repository, so there is no cross-repository batch to order. `TestAllocationIsStableAndLeavesInputsUntouched` covers repeatability. No separate batch API was built.)
 
 ### Task 4.4: Zone-true days and the counting key
 
@@ -510,7 +508,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [x] Add repository registration to `gitdrop setup` (discover the current repo, require global setup, record repo root/ID). (As built: every gitdrop command registers the repository on first use.)
 - [x] (Superseded: `gitdrop setup` installs the hook now, see Milestone 6.) For this task, do not install hooks yet; print a clear next step stating hook installation is a separate operation/task or included only after safety checks in Task 6.
 - [ ] Reject unsupported repository types and duplicate/conflicting registrations without changing the current registration.
-- [ ] Test repo root from subdirectory, duplicate init, no global config, and invalid repository.
+- [x] Test repo root from subdirectory, duplicate init, no global config, and invalid repository. (`repo_discovery.txtar`, `setup_uninstall.txtar`, `timer.txtar`.)
 
 ### Task 5.3: Implement the limit command
 
@@ -600,9 +598,9 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 - [x] Refuse Git's own `--date` and `--reset-author`, with a message pointing to gitdrop's `--date/--at`. Test each refusal leaves refs, index and worktree unchanged. (As built: `--date` is gitdrop's own option, so Git's cannot be passed. `--reset-author` is refused, tested in `commit_amend.txtar`.)
 - [x] Ignore `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` inherited from the user's environment whenever gitdrop sets explicit dates; otherwise leave the environment alone.
-- [ ] Signing (`-S`) and signoff (`-s`) are allowed because the dates are fixed when the commit is created; document that signing needs the user's key available.
-- [ ] Warn (Git already does) when amending a commit that has been pushed, and make sure `gitdrop push` refuses the resulting non-fast-forward unless told otherwise.
-- [ ] Test every row of the table, including that the amended commit's dates are unchanged, that `-C` takes the scheduled dates and not the old author date, and that a `fixup!` commit does not change the day's count.
+- [x] Signing (`-S`) and signoff (`-s`) are allowed because the dates are fixed when the commit is created; document that signing needs the user's key available. (README, "Signing".)
+- [x] Warn (Git already does) when amending a commit that has been pushed, and make sure `gitdrop push` refuses the resulting non-fast-forward unless told otherwise. (Status decisions 22 and 25; `diverge.txtar`, `push_options.txtar`.)
+- [x] Test every row of the table, including that the amended commit's dates are unchanged, that `-C` takes the scheduled dates and not the old author date, and that a `fixup!` commit does not change the day's count. (`commit_amend.txtar`, `commit_reuse.txtar`, `commit_fixup_force.txtar`.)
 
 ### Task 7.3: Reserve, commit, finalize
 
@@ -614,7 +612,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [x] On success, re-lock, verify the new HEAD's parent is the expected HEAD and both dates equal the scheduled time, record commit, parent and tree IDs, mark `committed`, remove the record. (As built: the entry records the new HEAD's ID and key and becomes `queued`. Parent and dates are not checked.)
 - [x] On a nonzero exit (user hook rejected, editor aborted), verify HEAD is unchanged and cancel the reservation; if HEAD changed anyway, mark `recovery_required` and report. (As built: the reservation is canceled; a commit Git made anyway is adopted on the next run.)
 - [x] `gitdrop force -m MESSAGE` uses the same path with `Force` set; it is marked as an override and is still held back by the push guard until its time.
-- [ ] Test: commit under the cap keeps the real time; overflow default lands on the next free one-hour slot; explicit date and time; both dates equal and offset `+0000`; commit ID unchanged after the command; failing hook and aborted editor cancel the reservation; `force`; two repositories committing at once through separate processes respect their limits.
+- [x] Test: commit under the cap keeps the real time; overflow default lands on the next free one-hour slot; explicit date and time; both dates equal and offset `+0000`; commit ID unchanged after the command; failing hook and aborted editor cancel the reservation; `force`; two repositories committing at once through separate processes respect their limits. (As built: `commit_failures.txtar` for the hook and editor; `TestConcurrentCommitsShareTheCap` runs six processes at once in linked worktrees of one repository, which share a cap. Without the state lock it fails on every run.)
 
 ### Task 7.4: Recovery and stale-record cleanup
 
@@ -647,7 +645,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [x] For each outgoing commit, use the later of its author date and its committer date, and allow it only if that is not in the future. The commit's own dates are the source of truth; the ledger is not required, so commits made or rewritten with plain Git are judged the same way. Commits dated in the future are withheld with their date shown.
 - [x] Ensure commit set is ordered parent-before-child and safe portion is contiguous. If an unsafe commit has descendants in the same outgoing range, do not push descendants around it. (As built: the first-parent rule, Status decision 2.)
 - [x] Treat remote target unknown/stale where safety cannot be established as refuse-and-explain; do not silently fetch.
-- [ ] Test ancestor unsafe/tip safe, safe prefix then unsafe suffix, unknown remote, deleted remote ref, duplicate commit IDs, non-linear history, and unmanaged future-dated commit.
+- [x] Test ancestor unsafe/tip safe, safe prefix then unsafe suffix, unknown remote, deleted remote ref, duplicate commit IDs, non-linear history, and unmanaged future-dated commit. (`push_fifo.txtar`, `prepush_edge.txtar`, and the random-history test.)
 
 ### Task 8.2: Implement native `gitdrop push`
 
@@ -664,7 +662,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [x] Parse all ref updates from stdin, including multiple lines; inspect every commit the push would introduce for each update.
 - [x] Reject unsafe or ambiguous updates with a nonzero hook exit before native Git sends data.
 - [x] Cover deletions and tags using explicit MVP policy: reject unsupported tag updates; allow branch deletion only if it introduces no commits and does not alter tool-managed safety state. (As built: tags are checked like branches, so a tag on a future commit is refused. A deletion sends nothing and passes.)
-- [ ] Test ordinary `git push`, multi-ref push with one unsafe branch, force push, tag push, delete ref, empty stdin, and malformed input.
+- [x] Test ordinary `git push`, multi-ref push with one unsafe branch, force push, tag push, delete ref, empty stdin, and malformed input. (`prepush_hook.txtar`, `prepush_edge.txtar`. Malformed input is refused: the guard fails closed.)
 - [x] Verify hook failures do not alter local or remote refs.
 
 **Acceptance for milestone:** Both wrapper and hook paths assess all commits and reject unsafe pushes before remote refs move.
@@ -688,9 +686,9 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 - [x] Initialize temp XDG config/state roots and two Git repos sharing one cap. (As built: each scenario script gets its own HOME, XDG and gitdrop directories. Caps are per repository now, so no two repositories share one.)
 - [x] Exercise a normal commit at available capacity, a scheduled commit after the cap, status/queue output, an explicit date and time, and the force override.
-- [ ] Simulate interrupted `gitdrop commit` transactions and prove doctor/recovery reports the expected state.
+- [x] Simulate interrupted `gitdrop commit` transactions and prove doctor/recovery reports the expected state. (`crash_recovery.txtar`.)
 - [x] Push to a temporary bare remote and prove future-dated commits are blocked by both `gitdrop push` and direct `git push` hook.
-- [ ] Test that hook bypass and plain `git commit` limits are documented and no false guarantee is printed.
+- [x] Test that hook bypass and plain `git commit` limits are documented and no false guarantee is printed. (README "Boundaries and risks" and "Git passthrough".)
 - [x] Run tests with `-race` where supported; use deterministic fake clock for unit tests and local filesystem Git repos for integration.
 
 ### Task 9.3: Complete user documentation
@@ -727,7 +725,7 @@ The MVP passes every other Git command through unchanged. These tasks add time h
 - [x] `rebase` / `pull --rebase`: add `--committer-date-is-author-date` so replayed commits keep committer date equal to author date. (As built for `rebase`. `pull --rebase` runs Git's rebase unchanged; see Status decision 4.)
 - [x] `cherry-pick` and `revert`: allocate dates like `commit` where Git lets us set them (single commit via `GIT_COMMITTER_DATE`/`--date`); decide how to handle ranges. (Status decision 4.)
 - [x] `merge` and `pull` (merge commits are not counted today): decide whether merge commits need a date at all. (Status decision 4: dated after both sides, never counted.)
-- [ ] `stash`, `am`, `commit-tree`: decide whether they need handling or stay pass-through.
+- [x] `stash`, `am`, `commit-tree`: decide whether they need handling or stay pass-through. (Status decision 28: pass-through.)
 - [x] Remote conflicts: when the remote has changes gitdrop does not have, stop and ask which to keep (remote, local Git, or gitdrop's version), then resolve explicitly. (Status decision 22.)
 - [x] `gitdrop push --all-due` and the systemd user timer for catch-up (see "Running when the computer is off"). (Status decision 26.)
 - [ ] Opt-in push relay: a local bare repository set as `pushurl`, whose `pre-receive` hook forwards each push to the real remote synchronously and accepts only if the remote accepted (collision 8).

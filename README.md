@@ -156,6 +156,10 @@ gitdrop -C ../other-repo status
 
 Commands gitdrop does not own are passed to Git with the process's input/output streams and exit status. `gitdrop git` always bypasses gitdrop routing, even when the next command name is one gitdrop handles. Git aliases that resolve to a gitdrop-owned command are refused when they would silently bypass scheduling.
 
+`stash`, `am` and `commit-tree` are passed through unchanged. A stash is not on a branch, so it is never counted or pushed. `am` keeps each patch's original author and date, so applying other people's patches does not use your days. `git am --ignore-date` dates the commits "now": they count, but they are not scheduled, so they can take today over the limit. The same is true of any commit made with plain Git. Plain commits are always counted from the repository, but only `gitdrop commit` (and the wrapped commands) keeps a day under its limit.
+
+**Signing.** `gitdrop commit -S` and `-s` work: the dates are fixed before Git creates the commit, so the signature covers the final dates, and nothing is re-signed later. Signing needs your key at commit time (a running `gpg-agent`, or an SSH signing key), exactly as with Git. That includes a commit scheduled for next week: it is signed now, not when it is pushed.
+
 ## State and privacy
 
 Config, repository registrations, queue metadata, and local PR records are stored in the current user's XDG config/state directories (with home-directory fallbacks). The environment variables `GITDROP_CONFIG` and `GITDROP_STATE` can override these paths, which is useful for tests and isolated setups. No GitHub credentials are stored or required.

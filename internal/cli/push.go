@@ -323,8 +323,17 @@ func prePush(opts Options, remote string, in io.Reader) error {
 	sc := bufio.NewScanner(in)
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
-		if len(f) != 4 || strings.Trim(f[1], "0") == "" {
-			continue // malformed, or a deletion: nothing is sent
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 4 || !isOID(f[1]) || !isOID(f[3]) {
+			// Fail closed: a guard that cannot read its input must not
+			// wave the push through.
+			return WithHint(SafetyError(fmt.Sprintf("cannot read the pre-push input line %q; refusing to push", sc.Text())),
+				"this hook expects Git's \"<local ref> <local oid> <remote ref> <remote oid>\" lines")
+		}
+		if strings.Trim(f[1], "0") == "" {
+			continue // a deletion: nothing is sent
 		}
 		args := []string{f[1], "--not"}
 		if known {
@@ -385,4 +394,12 @@ func (s *session) afterRejection(l queue.Lane, remote string, f pushFlags, code 
 	}
 	fmt.Fprintf(s.opts.Err, "gitdrop: %s/%s changed since the last fetch\n", remote, trimHeads(l.RemoteRef))
 	return resolveDiverged(s, nl, remote, l.RemoteRef, f)
+}
+
+// isOID reports whether s is a full SHA-1 or SHA-256 object ID.
+func isOID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	return strings.Trim(s, "0123456789abcdef") == ""
 }

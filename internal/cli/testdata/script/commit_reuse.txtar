@@ -1,0 +1,26 @@
+# -C and -c reuse another commit's message and author, but not its date: the
+# new commit gets a time from the schedule like any other, and counts.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm 'old message'
+exec gitdrop limit 2
+
+edit a.txt 1
+exec gitdrop commit -qa -C HEAD
+stderr '#1 queued for 2026-12-22 10:00 UTC \(1 of 2 on 2026-12-22\)'
+exec git log -1 --format='%s|%aI|%cI'
+stdout '^old message\|2026-12-22T10:00:00Z\|2026-12-22T10:00:00Z$'
+
+edit a.txt 2
+exec gitdrop commit -qa --reuse-message=HEAD~1
+stderr '2 of 2 on 2026-12-22\)'
+
+# The day is full: the reused commit goes to tomorrow, dates and all.
+edit a.txt 3
+exec gitdrop commit -qa -c HEAD~2
+stderr '#3 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 2 on 2026-12-23\)'
+exec git log -1 --format='%s|%aI|%cI'
+stdout '^old message\|2026-12-23T00:00:00Z\|2026-12-23T00:00:00Z$'

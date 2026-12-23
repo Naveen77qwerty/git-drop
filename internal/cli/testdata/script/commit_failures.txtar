@@ -1,0 +1,49 @@
+# When Git does not make the commit (a pre-commit hook says no, or the
+# message is left empty in the editor), gitdrop exits with Git's status, HEAD
+# does not move, and the reserved slot is given back: the next commit takes
+# the same time.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec gitdrop limit 1
+edit a.txt 1
+exec gitdrop commit -qam one
+exec git rev-parse HEAD
+cp stdout $WORK/head
+
+# A pre-commit hook rejects the commit (today is full, so it was headed for
+# tomorrow 00:00).
+cp $WORK/reject .git/hooks/pre-commit
+chmod 0755 .git/hooks/pre-commit
+edit a.txt 2
+! exec gitdrop commit -qam two
+stderr 'hook says no'
+exec git rev-parse HEAD
+cmp stdout $WORK/head
+exec gitdrop queue
+! stdout 'Reserved'
+rm .git/hooks/pre-commit
+
+# An empty message in the editor aborts the commit.
+chmod 0755 $WORK/empty-editor
+env GIT_EDITOR=$WORK/empty-editor
+! exec gitdrop commit -qa
+stderr 'empty commit message'
+exec git rev-parse HEAD
+cmp stdout $WORK/head
+env GIT_EDITOR=true
+
+# The slot was never used: the next commit gets tomorrow 00:00.
+exec gitdrop commit -qam two
+stderr '#4 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 1 on 2026-12-23\)'
+
+-- reject --
+#!/bin/sh
+echo "hook says no" >&2
+exit 1
+-- empty-editor --
+#!/bin/sh
+: > "$1"
