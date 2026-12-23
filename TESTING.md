@@ -218,7 +218,8 @@ Send:
 
 1. `gitdrop version`
 2. the command you ran and its full output
-3. `gitdrop queue --json`
+3. `gitdrop queue --json`, and if it is about the count, `gitdrop queue --explain`
+   (every commit on the day and why it counts or not)
 4. if it is about what gitdrop did with Git: the output of
    `GITDROP_TRACE=1 gitdrop <the same command>`, which logs every Git command
    gitdrop runs.

@@ -85,6 +85,7 @@ Merge, rebase, cherry-pick, revert, and pull retain their Git operation semantic
 gitdrop queue
 gitdrop queue --all
 gitdrop queue --json
+gitdrop queue --explain [YYYY-MM-DD]
 gitdrop plan 8
 gitdrop push
 gitdrop push --all
@@ -130,14 +131,16 @@ The local PR workflow can propose, inspect, comment on, close/reopen, checkout, 
 ### Setup and diagnostics
 
 ```sh
-gitdrop setup [--no-hook]
+gitdrop setup [--no-hook] [--force-hooks]
 gitdrop setup --global [--timer | --no-timer]
 gitdrop doctor
-gitdrop uninstall [--purge]
+gitdrop uninstall [--purge [--yes]] [--force-hooks]
 gitdrop uninstall --global
 ```
 
-`setup` registers the repository and optionally installs a managed pre-push hook. It refuses to overwrite a hook it did not create. `uninstall` removes gitdrop's hook and registration; queue history, local PR data, and per-repository settings are retained unless `--purge` is explicitly given.
+`setup` registers the repository and optionally installs a managed pre-push hook. It refuses to overwrite a hook it did not create, and never replaces or removes a symbolic link. The hook's last line is a checksum of the rest. If you edit gitdrop's hook, `setup` will not replace it and `uninstall` will not remove it unless you pass `--force-hooks`; a forced replace keeps your version as `pre-push.gitdrop-backup-<time>`. `uninstall` removes gitdrop's hook and registration; queue history, local PR data, and per-repository settings are retained unless `--purge` is explicitly given. `--purge` asks first; without a terminal it needs `--yes`. `doctor` also reports an edited or non-executable hook, a state directory other users can read, and commits kept by `push --keep-remote`.
+
+`gitdrop queue --explain [DATE]` shows how a day was counted. It lists each commit on that day: its time with offset, its author, and why it counts or not (counted, a copy counted once, fixup, forced, another author, remembered by the queue, reserved).
 
 **Catch-up timer.** A scheduled commit already carries its final date, so a machine that was off only has to catch up on *pushing*. `gitdrop setup --global` (run anywhere) creates gitdrop's config if it is missing and offers a systemd user timer: every hour it runs `gitdrop push --all-due`, and `Persistent=true` makes systemd run a missed hour once after boot or login. `--timer` installs it without asking. `gitdrop uninstall --global` removes it, and `doctor` checks it. The timer pushes only what is due and only fast-forwards: a branch whose remote changed is left for you. It runs outside your shell, so pushes must not need a prompt. HTTPS with a credential helper works, and so does SSH with a key that has no passphrase. For a key in ssh-agent, run `systemctl --user import-environment SSH_AUTH_SOCK` at login. Without systemd, run `gitdrop push --all-due` hourly from cron.
 

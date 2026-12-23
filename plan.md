@@ -90,12 +90,15 @@ Planting a bug in the pre-push hook, and separately one in the allocator, made e
 
 26. **The timer is a systemd user unit pair that gitdrop writes and owns.** `gitdrop-push.service` (oneshot, `gitdrop push --all-due`) and `gitdrop-push.timer` (`OnCalendar=hourly`, `Persistent=true`) go in `$XDG_CONFIG_HOME/systemd/user`. Both carry a marker line. Setup refuses to overwrite a unit without the marker, and uninstall removes only marked units. The service sets `GIT_TERMINAL_PROMPT=0`, so a push never hangs on a password, and it copies `GITDROP_CONFIG`/`GITDROP_STATE`/`XDG_*` from the installing shell, so it sees the same repositories. Tests use a fake `systemctl` on PATH. `systemd-analyze --user verify` accepts the units. Not built: a launchd/Task Scheduler equivalent. The README gives cron as the fallback.
 
+### Hooks and inspection (2026-12-23)
+
+27. **The hook carries its own checksum.** Its last line is the SHA-256 of the lines above it, so an edited hook is recognised without the registry. A registry hash would be lost when `uninstall` unregisters the repository, and the next `setup` would then overwrite the edit. A marked hook without the line (from older gitdrop) counts as gitdrop's. A symbolic link at the hook path is never gitdrop's: it is not replaced, removed or followed.
+
 ### Not built as planned (deviations)
 
 - **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check. (Liveness is a file lock now; see decision 16.)
 - **Old entries.** Dropped entries are marked automatically, and finished entries beyond the newest 1000 are pruned. `doctor` does not offer cleanup.
-- **Missing tooling:** no `queue --explain` and no multi-process commit test. (The recursion guard and the random-history test now exist.)
-- **Hook ownership** is by marker only: no hash, no backups and no `--force-hooks`. `uninstall --purge` removes this repository's state without a confirmation prompt.
+- **Missing tooling:** no multi-process commit test. (The recursion guard, the random-history test and `queue --explain` now exist; `--explain` shows no ref per commit and the ledger stores no allocation inputs.)
 - **Read-only commands write state.** `queue`, `plan`, `limit` and `doctor` refresh the queue file (reconcile it with Git) and register the repository on first use. They never change Git.
 
 ### Known limits (also in TESTING.md)
@@ -542,8 +545,8 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 - [x] Install only the hook the MVP needs: `pre-push`. Commit scheduling is done by `gitdrop commit`, not by commit hooks.
 - [x] Add a unique marker comment and version to each managed hook. Hook content should only locate and execute `gitdrop hook <hook-name>`, forwarding arguments and exit status. (As built: the marker has no version number; the hook runs `gitdrop __pre-push`.)
 - [x] Never overwrite a non-managed hook. Initial MVP behavior for existing hooks: refuse and explain the user must manually combine or move it; do not attempt arbitrary shell chaining.
-- [ ] Record hashes and backups for managed hooks before future updates. If a managed hook was edited by the user, uninstall refuses to remove it unless `--force-hooks` is explicit and prints the exact file path.
-- [ ] Test missing hooks dir, custom hooks path, existing executable/non-executable file, symlink, changed marker, permissions, and duplicate install.
+- [x] Record hashes and backups for managed hooks before future updates. If a managed hook was edited by the user, uninstall refuses to remove it unless `--force-hooks` is explicit and prints the exact file path. (Status decision 27.)
+- [x] Test missing hooks dir, custom hooks path, existing executable/non-executable file, symlink, changed marker, permissions, and duplicate install. (`setup_uninstall.txtar`.)
 
 ### Task 6.2: Make hook install transactional
 
@@ -556,11 +559,11 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 **Files:** Create `internal/cli/uninstall.go`, tests.
 
-- [ ] Default `gitdrop uninstall` unregisters current repo and removes only intact hooks whose marker and recorded hash match.
+- [x] Default `gitdrop uninstall` unregisters current repo and removes only intact hooks whose marker and recorded hash match.
 - [x] Do not delete global config, ledger, reservations, or recovery records by default.
-- [ ] Add explicit `--purge-state` only after showing a confirmation prompt listing the exact state directory; if noninteractive, require a separate `--yes` flag.
-- [ ] Add `--force-hooks` for edited managed hooks only; never force-delete a symlink target or unrelated hook.
-- [ ] Test repeated uninstall, modified hook, state preservation, empty directories, and purge confirmation behavior.
+- [x] Add explicit `--purge-state` only after showing a confirmation prompt listing the exact state directory; if noninteractive, require a separate `--yes` flag. (As built: the flag kept its existing name, `--purge`.)
+- [x] Add `--force-hooks` for edited managed hooks only; never force-delete a symlink target or unrelated hook.
+- [x] Test repeated uninstall, modified hook, state preservation, empty directories, and purge confirmation behavior.
 
 **Acceptance for milestone:** Hook management never silently overwrites or deletes user hook content and can repair its own partial installation.
 

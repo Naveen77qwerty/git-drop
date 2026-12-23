@@ -1,0 +1,44 @@
+# queue --explain shows how a day was counted: every commit on it, with the
+# reason it counts or not.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec gitdrop limit 3
+
+edit a.txt 1
+exec gitdrop commit -qam one
+env GITDROP_NOW=2026-12-22T10:01:00Z
+edit a.txt 2
+exec gitdrop commit -qa --fixup=HEAD
+edit a.txt 3
+exec gitdrop force -qam forced
+env GIT_AUTHOR_EMAIL=other@example.com
+edit a.txt 4
+gitat 2026-12-22T10:01:30Z commit -qam theirs
+env GIT_AUTHOR_EMAIL=dev@example.com
+# A copy of "one" on another branch counts once with the original.
+exec git switch -q -c side main~4
+exec gitdrop cherry-pick main~3
+
+exec gitdrop queue --explain
+stdout '^2026-12-22 \(UTC\): 1 of 3 counted, 2 left$'
+stdout '2026-12-22 10:00:00 \+0000  dev@example.com +one  \(counted\)$'
+stdout '2026-12-22 10:00:00 \+0000  dev@example.com +one  \(copy of an earlier commit: counted once\)$'
+stdout 'fixup! one  \(fixup/squash/amend: not counted\)$'
+stdout 'forced  \(forced: not counted\)$'
+stdout 'other@example.com +theirs  \(another author: not counted\)$'
+! stdout base
+
+exec gitdrop queue --explain 2026-12-23
+stdout '^2026-12-23 \(UTC\): 0 of 3 counted, 3 left$'
+stdout 'no commits on this day'
+exec gitdrop queue --explain 2026-12-01
+stdout 'only yesterday and later are counted'
+
+! exec gitdrop queue --explain nope
+stderr 'not a date'
+! exec gitdrop queue 2026-12-22
+stderr 'a DATE goes with --explain'

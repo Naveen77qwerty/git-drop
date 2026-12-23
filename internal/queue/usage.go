@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,30 @@ func Exempt(subject string) bool {
 	return false
 }
 
+// Verdict says how one commit or reservation was counted.
+type Verdict string
+
+const (
+	VerdictCounted     Verdict = "counted"
+	VerdictRemembered  Verdict = "counted (remembered by the queue)"
+	VerdictReserved    Verdict = "reserved (a commit in progress)"
+	VerdictExempt      Verdict = "fixup/squash/amend: not counted"
+	VerdictForced      Verdict = "forced: not counted"
+	VerdictDuplicate   Verdict = "copy of an earlier commit: counted once"
+	VerdictOtherAuthor Verdict = "another author: not counted"
+	VerdictExcluded    Verdict = "being replaced: not counted"
+)
+
+// Seen is one commit (or reservation) the count looked at.
+type Seen struct {
+	ID      string // empty for a commit only the queue remembers, or a reservation
+	Email   string
+	Subject string
+	At      time.Time // author time, with the offset that decides its day
+	Verdict Verdict
+	Item    *schedule.LedgerItem // what the scheduler gets; nil if nothing
+}
+
 // UsageItems returns what the scheduler needs to know about repository r on
 // and after yesterday: every non-merge commit by email on any branch,
 // remote-tracking ref or HEAD (once per key, so a commit and its rewritten
@@ -37,6 +62,22 @@ func Exempt(subject string) bool {
 // repository with no commits yet. Commits with an excluded key are left out
 // (the commit an amend is about to replace).
 func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now time.Time, includeHead bool, exclude ...state.Key) ([]schedule.LedgerItem, error) {
+	seen, err := Census(ctx, r, q, email, now, includeHead, exclude...)
+	if err != nil {
+		return nil, err
+	}
+	var items []schedule.LedgerItem
+	for _, c := range seen {
+		if c.Item != nil {
+			items = append(items, *c.Item)
+		}
+	}
+	return items, nil
+}
+
+// Census is UsageItems with its reasons: every commit and reservation it
+// looked at, with the verdict for each (`gitdrop queue --explain`).
+func Census(ctx context.Context, r Repo, q state.Queue, email string, now time.Time, includeHead bool, exclude ...state.Key) ([]Seen, error) {
 	since := now.UTC().Truncate(24 * time.Hour).Add(-usageWindow)
 	// --since-as-filter, not --since: --since stops walking at the first
 	// commit older than the window, so a commit dated before its parent (a
@@ -56,52 +97,65 @@ func UsageItems(ctx context.Context, r Repo, q state.Queue, email string, now ti
 			forced[e.Key] = true
 		}
 	}
-	seen := map[state.Key]bool{}
+	seenKey := map[state.Key]bool{}
+	excluded := map[state.Key]bool{}
 	for _, k := range exclude {
-		seen[k] = true
+		excluded[k] = true
 	}
-	var items []schedule.LedgerItem
+	var out []Seen
+	item := func(at time.Time, status schedule.Status, force bool) *schedule.LedgerItem {
+		return &schedule.LedgerItem{RepositoryID: r.ID, ScheduledAt: at, Status: status, Force: force}
+	}
 	for _, c := range commits {
-		if !strings.EqualFold(c.MappedEmail, email) {
-			continue
-		}
+		s := Seen{ID: c.ID, Email: c.MappedEmail, Subject: c.Subject, At: c.AuthorDate} // its own offset: the date it shows
 		k := KeyOf(c)
-		if seen[k] {
-			continue
+		switch {
+		case !strings.EqualFold(c.MappedEmail, email):
+			s.Verdict = VerdictOtherAuthor
+		case excluded[k]:
+			s.Verdict = VerdictExcluded
+		case seenKey[k]:
+			s.Verdict = VerdictDuplicate
+		default:
+			seenKey[k] = true
+			force := forced[k] || Exempt(c.Subject)
+			s.Item = item(c.AuthorDate, schedule.StatusCommitted, force)
+			switch {
+			case forced[k]:
+				s.Verdict = VerdictForced
+			case force:
+				s.Verdict = VerdictExempt
+			default:
+				s.Verdict = VerdictCounted
+			}
 		}
-		seen[k] = true
-		items = append(items, schedule.LedgerItem{
-			RepositoryID: r.ID,
-			ScheduledAt:  c.AuthorDate, // with its own offset: the date it shows
-			Status:       schedule.StatusCommitted,
-			Force:        forced[k] || Exempt(c.Subject),
-		})
+		out = append(out, s)
 	}
 	// The queue remembers every commit it has seen leave this clone, by key
 	// and author time. That covers the commits the window above misses:
 	// Git filters by committer date, and a commit rewritten with plain Git
 	// (a rebasing pull, say) can have a committer date long before its
-	// scheduled author date.
+	// scheduled author date. The queue keeps no offset, so these fall on
+	// the date they show in the configured zone.
 	for _, e := range q.Entries {
 		if (e.State != state.EntryQueued && e.State != state.EntryPushed) || e.Merge || e.Kind == state.KindMerge || e.Key.AuthorUnix < since.Unix() ||
-			!strings.EqualFold(e.Key.Email, email) || seen[e.Key] {
+			!strings.EqualFold(e.Key.Email, email) || seenKey[e.Key] || excluded[e.Key] {
 			continue
 		}
-		seen[e.Key] = true
-		items = append(items, schedule.LedgerItem{
-			RepositoryID: r.ID,
-			ScheduledAt:  time.Unix(e.Key.AuthorUnix, 0).In(r.loc()),
-			Status:       schedule.StatusCommitted,
-			Force:        e.Forced || Exempt(e.Key.Subject),
-		})
+		seenKey[e.Key] = true
+		at := time.Unix(e.Key.AuthorUnix, 0).In(r.loc())
+		force := e.Forced || Exempt(e.Key.Subject)
+		v := VerdictRemembered
+		if force {
+			v = VerdictForced
+		}
+		out = append(out, Seen{Email: e.Key.Email, Subject: e.Key.Subject, At: at, Verdict: v, Item: item(at, schedule.StatusCommitted, force)})
 	}
 	for _, e := range q.Entries {
 		if e.State == state.EntryReserved {
-			items = append(items, schedule.LedgerItem{
-				RepositoryID: r.ID, ScheduledAt: e.ScheduledAt.In(r.loc()),
-				Status: schedule.StatusReserved, Force: e.Forced,
-			})
+			at := e.ScheduledAt.In(r.loc())
+			out = append(out, Seen{Subject: "#" + strconv.FormatInt(e.Seq, 10), At: at, Verdict: VerdictReserved, Item: item(at, schedule.StatusReserved, e.Forced)})
 		}
 	}
-	return items, nil
+	return out, nil
 }

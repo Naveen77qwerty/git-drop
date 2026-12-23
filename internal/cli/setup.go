@@ -3,6 +3,8 @@ package cli
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -42,9 +44,15 @@ func hookScript() string {
 			bin = self
 		}
 	}
-	return "#!/bin/sh\n" + hookMarker + " (remove with `gitdrop uninstall`)\n" +
+	body := "#!/bin/sh\n" + hookMarker + " (remove with `gitdrop uninstall`)\n" +
 		"exec " + shellQuote(bin) + " __pre-push \"$@\"\n"
+	return body + hookSumPrefix + hookSum([]byte(body)) + "\n"
 }
+
+// hookSumPrefix starts the hook's last line, which holds the SHA-256 of
+// everything above it, so gitdrop can tell an edited hook from its own
+// without remembering anything.
+const hookSumPrefix = "# gitdrop-sha256 "
 
 func shellQuote(s string) string {
 	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-") == "" {
@@ -54,7 +62,7 @@ func shellQuote(s string) string {
 }
 
 func newSetupCommand(opts Options) *cobra.Command {
-	var noHook, global, timer, noTimer bool
+	var noHook, global, timer, noTimer, forceHooks bool
 	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Set up gitdrop, register this repository and install the pre-push guard",
@@ -101,9 +109,12 @@ installs it without asking; --no-timer does not ask.`,
 				fmt.Fprintln(w, "Pre-push hook: not installed (--no-hook)")
 				return setupTimer(opts, w, want, false)
 			}
-			path, err := installHook(s.repo.HooksPath)
+			path, backup, err := installHook(s.repo.HooksPath, forceHooks, s.now)
 			if err != nil {
 				return err
+			}
+			if backup != "" {
+				fmt.Fprintf(w, "Kept the edited hook as %s\n", backup)
 			}
 			if err := s.locked(func(st *state.Store) error {
 				reg, err := st.LoadRegistry()
@@ -125,6 +136,7 @@ installs it without asking; --no-timer does not ask.`,
 	cmd.Flags().BoolVar(&global, "global", false, "set up gitdrop itself (config, state, catch-up timer); works outside a repository")
 	cmd.Flags().BoolVar(&timer, "timer", false, "install the hourly catch-up timer without asking")
 	cmd.Flags().BoolVar(&noTimer, "no-timer", false, "do not offer the catch-up timer")
+	cmd.Flags().BoolVar(&forceHooks, "force-hooks", false, "replace gitdrop's pre-push hook even if it was edited (a backup is kept)")
 	return cmd
 }
 
@@ -185,38 +197,99 @@ func setupTimer(opts Options, w io.Writer, want *bool, ask bool) error {
 	return nil
 }
 
+// hookSum is the SHA-256 of a hook's content.
+func hookSum(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// hookState describes the file at a hook path.
+type hookState int
+
+const (
+	hookAbsent  hookState = iota
+	hookForeign           // not written by gitdrop, or a symbolic link
+	hookOurs              // gitdrop's, unchanged (or written before it carried a checksum)
+	hookEdited            // gitdrop's marker, but changed since gitdrop wrote it
+)
+
+// inspectHook reads the hook at path. A symbolic link is never gitdrop's:
+// gitdrop writes regular files only, and must not touch the file a link
+// points to.
+func inspectHook(path string) (hookState, []byte, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return hookAbsent, nil, nil
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return hookForeign, nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	text := string(data)
+	if !strings.Contains(text, hookMarker) {
+		return hookForeign, data, nil
+	}
+	i := strings.LastIndex(text, "\n"+hookSumPrefix)
+	if i < 0 {
+		return hookOurs, data, nil // written before hooks carried a checksum
+	}
+	body, rest := text[:i+1], text[i+1+len(hookSumPrefix):]
+	if rest != hookSum([]byte(body))+"\n" {
+		return hookEdited, data, nil
+	}
+	return hookOurs, data, nil
+}
+
 // installHook writes the managed pre-push hook into dir, refusing to replace
-// a hook gitdrop did not write.
-func installHook(dir string) (string, error) {
-	path := filepath.Join(dir, "pre-push")
-	existing, err := os.ReadFile(path)
+// a hook gitdrop did not write, or one it wrote that has been edited since
+// (unless force, which keeps the edited one as a backup). It returns the
+// hook's path and the backup's path if one was made.
+func installHook(dir string, force bool, now time.Time) (path, backup string, err error) {
+	path = filepath.Join(dir, "pre-push")
+	st, data, err := inspectHook(path)
+	if err != nil {
+		return "", "", StateError("cannot read the existing pre-push hook", err)
+	}
 	switch {
-	case err == nil && !strings.Contains(string(existing), hookMarker):
-		return "", WithHint(SafetyError(fmt.Sprintf("a pre-push hook already exists at %s and gitdrop did not write it", path)),
+	case st == hookForeign:
+		return "", "", WithHint(SafetyError(fmt.Sprintf("a pre-push hook already exists at %s and gitdrop did not write it", path)),
 			"add the line `gitdrop __pre-push \"$@\" || exit 1` to it yourself, or run gitdrop setup --no-hook")
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return "", StateError("cannot read the existing pre-push hook", err)
+	case st == hookEdited && !force:
+		return "", "", WithHint(SafetyError(fmt.Sprintf("the pre-push hook at %s was changed since gitdrop wrote it", path)),
+			"gitdrop setup --force-hooks replaces it and keeps your version as a backup")
+	case st == hookEdited:
+		backup = path + ".gitdrop-backup-" + now.Format("20060102-150405")
+		if err := os.WriteFile(backup, data, 0o644); err != nil {
+			return "", "", StateError("cannot back up the edited pre-push hook", err)
+		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", StateError("cannot create the hooks directory", err)
+		return "", "", StateError("cannot create the hooks directory", err)
 	}
+	script := []byte(hookScript())
 	tmp := path + ".gitdrop-tmp"
-	if err := os.WriteFile(tmp, []byte(hookScript()), 0o755); err != nil {
-		return "", StateError("cannot write the pre-push hook", err)
+	if err := os.WriteFile(tmp, script, 0o755); err != nil {
+		return "", "", StateError("cannot write the pre-push hook", err)
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		os.Remove(tmp)
-		return "", StateError("cannot make the pre-push hook executable", err)
+		return "", "", StateError("cannot make the pre-push hook executable", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
-		return "", StateError("cannot install the pre-push hook", err)
+		return "", "", StateError("cannot install the pre-push hook", err)
 	}
-	return path, nil
+	return path, backup, nil
 }
 
 func newUninstallCommand(opts Options) *cobra.Command {
-	var purge, global bool
+	var purge, global, yes, forceHooks bool
 	cmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Remove the pre-push guard and unregister this repository",
@@ -239,16 +312,33 @@ config and the repositories' state are kept.`,
 				return err
 			}
 			w := cmd.OutOrStdout()
-			path := filepath.Join(s.repo.HooksPath, "pre-push")
-			if data, err := os.ReadFile(path); err == nil {
-				if strings.Contains(string(data), hookMarker) {
-					if err := os.Remove(path); err != nil {
-						return StateError("cannot remove the pre-push hook", err)
-					}
-					fmt.Fprintf(w, "Removed pre-push hook %s\n", path)
-				} else {
-					fmt.Fprintf(w, "Left pre-push hook %s alone: gitdrop did not write it\n", path)
+			if purge && !yes {
+				dir := filepath.Join(s.paths.StateDir, "repos", s.id)
+				if !opts.Interactive() {
+					return WithHint(SafetyError("--purge deletes this repository's queue, local pull requests and settings ("+dir+")"),
+						"add --yes to confirm")
 				}
+				fmt.Fprintf(opts.Err, "Delete this repository's queue, local pull requests and settings in %s? [y/N] ", dir)
+				line, _ := bufio.NewReader(opts.In).ReadString('\n')
+				if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+					return errors.New("nothing removed")
+				}
+			}
+			path := filepath.Join(s.repo.HooksPath, "pre-push")
+			hs, _, err := inspectHook(path)
+			if err != nil {
+				return StateError("cannot read the pre-push hook", err)
+			}
+			switch {
+			case hs == hookOurs || (hs == hookEdited && forceHooks):
+				if err := os.Remove(path); err != nil {
+					return StateError("cannot remove the pre-push hook", err)
+				}
+				fmt.Fprintf(w, "Removed pre-push hook %s\n", path)
+			case hs == hookEdited:
+				fmt.Fprintf(w, "Left pre-push hook %s alone: it was changed since gitdrop wrote it (--force-hooks removes it)\n", path)
+			case hs == hookForeign:
+				fmt.Fprintf(w, "Left pre-push hook %s alone: gitdrop did not write it\n", path)
 			}
 			err = s.locked(func(st *state.Store) error {
 				reg, err := st.LoadRegistry()
@@ -292,6 +382,8 @@ config and the repositories' state are kept.`,
 	}
 	cmd.Flags().BoolVar(&purge, "purge", false, "also delete this repository's queue, pull requests and settings")
 	cmd.Flags().BoolVar(&global, "global", false, "remove the catch-up timer")
+	cmd.Flags().BoolVar(&yes, "yes", false, "with --purge: do not ask for confirmation")
+	cmd.Flags().BoolVar(&forceHooks, "force-hooks", false, "remove gitdrop's pre-push hook even if it was edited")
 	return cmd
 }
 
@@ -510,15 +602,28 @@ func newDoctorCommand(opts Options) *cobra.Command {
 			}
 			fmt.Fprintf(w, "ok    repository %s (id %s, limit %d a day)\n", s.repo.Root, s.id, s.limit())
 			hook := filepath.Join(s.repo.HooksPath, "pre-push")
-			data, err := os.ReadFile(hook)
+			hs, _, err := inspectHook(hook)
 			switch {
 			case err != nil:
+				check(false, "", "cannot read the pre-push hook: "+err.Error())
+			case hs == hookAbsent:
 				warn("no pre-push hook: plain `git push` can send commits scheduled for later (run gitdrop setup)")
-			case !strings.Contains(string(data), hookMarker):
+			case hs == hookForeign:
 				warn("the pre-push hook at " + hook + " is not gitdrop's; make sure it runs `gitdrop __pre-push`")
 			default:
+				if hs == hookEdited {
+					warn("the pre-push hook at " + hook + " was changed since gitdrop wrote it; check it still runs `gitdrop __pre-push`")
+				}
 				info, _ := os.Stat(hook)
-				check(info != nil && info.Mode()&0o111 != 0, "pre-push hook installed", "the pre-push hook is not executable: "+hook)
+				check(info != nil && info.Mode()&0o111 != 0, "pre-push hook installed", "the pre-push hook is not executable: "+hook+" (chmod +x it)")
+			}
+			if info, err := os.Stat(s.paths.StateDir); err == nil && info.Mode().Perm()&0o077 != 0 {
+				warn(fmt.Sprintf("gitdrop's state directory %s can be read by other users (mode %04o): chmod 700 it", s.paths.StateDir, info.Mode().Perm()))
+			}
+			if res, err := s.opts.Git.Run(s.ctx, s.repo.Root, "for-each-ref", "--format=%(refname)", "refs/gitdrop/kept/"); err == nil {
+				for _, ref := range strings.Fields(string(res.Stdout)) {
+					warn("commits kept by `push --keep-remote` at " + ref + " (restore: git branch <name> " + ref + "; drop: git update-ref -d " + ref + ")")
+				}
 			}
 			aliases, _ := git.ConfigMatching(s.ctx, s.opts.Git, s.repo.Root, `^alias\.`)
 			root := NewRootCommand(opts)

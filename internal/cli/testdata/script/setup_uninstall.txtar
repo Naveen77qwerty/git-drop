@@ -30,13 +30,78 @@ stdout '^Unregistered .*/repo$'
 exec gitdrop limit
 stdout '^Daily limit: 3 \(set for this repository\)$'
 
-exec gitdrop uninstall --purge
+# --purge asks first; without a terminal it needs --yes.
+! exec gitdrop uninstall --purge
+stderr '--purge deletes this repository.s queue, local pull requests and settings \(.*/repos/[0-9a-f]{32}\)'
+stderr 'add --yes to confirm'
+env TEST_TTY=1
+stdin $WORK/no
+! exec gitdrop uninstall --purge
+stderr 'Delete this repository.s queue, local pull requests and settings in .*\? \[y/N\]'
+stderr 'nothing removed'
+env TEST_TTY=
+exec gitdrop limit
+stdout '^Daily limit: 3 \(set for this repository\)$'
+exec gitdrop uninstall --purge --yes
 stdout '^Removed the queue, local pull requests and settings for this repository$'
 ! exec git config gitdrop.id
 exec gitdrop limit
 stdout '^Daily limit: 20 \(global default\)$'
 
-# core.hooksPath is honoured.
+# Setting up twice changes nothing.
+exec gitdrop setup
+cp .git/hooks/pre-push $WORK/hook-before
+exec gitdrop setup
+cmp .git/hooks/pre-push $WORK/hook-before
+
+# A hook gitdrop wrote and you edited is neither replaced nor removed, unless
+# --force-hooks (which keeps your version as a backup).
+exec sh -c 'echo "echo extra" >> .git/hooks/pre-push'
+! exec gitdrop setup
+stderr 'the pre-push hook at .*/pre-push was changed since gitdrop wrote it'
+stderr 'gitdrop setup --force-hooks'
+exec gitdrop doctor
+stdout '^warn  the pre-push hook at .* was changed since gitdrop wrote it'
+exec gitdrop uninstall
+stdout 'Left pre-push hook .* alone: it was changed since gitdrop wrote it'
+exists .git/hooks/pre-push
+exec gitdrop setup --force-hooks
+stdout '^Kept the edited hook as .*/pre-push.gitdrop-backup-20261222-100000$'
+grep 'echo extra' .git/hooks/pre-push.gitdrop-backup-20261222-100000
+! grep 'echo extra' .git/hooks/pre-push
+exec sh -c 'echo "echo extra" >> .git/hooks/pre-push'
+exec gitdrop uninstall --force-hooks
+stdout '^Removed pre-push hook'
+! exists .git/hooks/pre-push
+
+# A hook that is not executable is reported.
+exec gitdrop setup
+chmod 0644 .git/hooks/pre-push
+! exec gitdrop doctor
+stdout '^FAIL  the pre-push hook is not executable'
+chmod 0755 .git/hooks/pre-push
+
+# A symbolic link is never replaced or removed, even if it points at
+# gitdrop's own hook.
+exec gitdrop uninstall
+cp $WORK/hook-before $WORK/linked-hook
+symlink .git/hooks/pre-push -> $WORK/linked-hook
+! exec gitdrop setup
+stderr 'a pre-push hook already exists at .* and gitdrop did not write it'
+exec gitdrop uninstall
+stdout 'Left pre-push hook .* alone: gitdrop did not write it'
+exists $WORK/linked-hook
+rm .git/hooks/pre-push
+
+# core.hooksPath is honoured, relative to the working tree.
 exec git config core.hooksPath .githooks
 exec gitdrop setup
 exists .githooks/pre-push
+mkdir sub
+cd sub
+exec gitdrop setup
+cd ..
+! exists sub/.githooks
+
+-- no --
+n

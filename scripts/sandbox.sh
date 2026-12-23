@@ -31,7 +31,7 @@ if $remove; then
 	fi
 	for clone in repo teammate; do
 		if [[ -d $dir/$clone/.git ]]; then
-			(cd "$dir/$clone" && gitdrop uninstall --purge >/dev/null 2>&1) || true
+			(cd "$dir/$clone" && gitdrop uninstall --purge --yes >/dev/null 2>&1) || true
 		fi
 	done
 	rm -rf -- "$dir"

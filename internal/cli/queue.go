@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"time"
 
@@ -14,9 +15,9 @@ import (
 )
 
 func newQueueCommand(opts Options) *cobra.Command {
-	var asJSON, all bool
+	var asJSON, all, explain bool
 	cmd := &cobra.Command{
-		Use:   "queue",
+		Use:   "queue [--explain [DATE]]",
 		Short: "Show each branch's queue of local commits and today's count",
 		Long: `Show the first-in, first-out queue of every branch: the local commits not yet
 on the remote, oldest first, with the time each may leave.
@@ -27,12 +28,20 @@ on the remote, oldest first, with the time each may leave.
            its own first-parent history, so a due commit from a merged
            branch waits for its merge commit
 
---json prints the same as JSON (for editors and scripts).`,
-		Args: usageArgs(cobra.NoArgs),
-		RunE: func(cmd *cobra.Command, _ []string) error {
+--json prints the same as JSON (for editors and scripts). --explain shows how
+a day (today, or DATE as YYYY-MM-DD) was counted: every commit on it, and why
+it counts or not.`,
+		Args: usageArgs(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 && !explain {
+				return UsageError("a DATE goes with --explain")
+			}
 			s, err := openSession(opts)
 			if err != nil {
 				return err
+			}
+			if explain {
+				return explainDay(s, cmd.OutOrStdout(), args)
 			}
 			snap, q, err := s.sync()
 			if err != nil {
@@ -55,6 +64,7 @@ on the remote, oldest first, with the time each may leave.
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
 	cmd.Flags().BoolVar(&all, "all", false, "also list branches with nothing outgoing")
+	cmd.Flags().BoolVar(&explain, "explain", false, "show how a day was counted, commit by commit")
 	return cmd
 }
 
@@ -248,4 +258,58 @@ current branch would get, without changing anything.`,
 			return nil
 		},
 	}
+}
+
+// explainDay prints every commit and reservation that falls on one day, with
+// the verdict the count gave it.
+func explainDay(s *session, w io.Writer, args []string) error {
+	day := s.now
+	if len(args) == 1 {
+		d, err := time.ParseInLocation("2006-01-02", args[0], s.zone)
+		if err != nil {
+			return UsageError(fmt.Sprintf("not a date (YYYY-MM-DD): %q", args[0]))
+		}
+		day = d
+	}
+	_, q, err := s.sync()
+	if err != nil {
+		return err
+	}
+	email, err := s.email()
+	if err != nil {
+		return err
+	}
+	census, err := queue.Census(s.ctx, s.queueRepo(), q, email, s.now, s.repo.HeadID != "")
+	if err != nil {
+		return GitError("cannot count the commits", err)
+	}
+	var items []schedule.LedgerItem
+	var lines []queue.Seen
+	y, m, d := day.Date()
+	for _, c := range census {
+		if c.Item != nil {
+			items = append(items, *c.Item)
+		}
+		if cy, cm, cd := c.At.Date(); cy == y && cm == m && cd == d {
+			lines = append(lines, c)
+		}
+	}
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].At.Before(lines[j].At) })
+	u := schedule.DailyUsage(items, s.id, day, s.limit())
+	fmt.Fprintf(w, "%s (%s): %d of %d counted, %d left\n", day.Format("2006-01-02"), s.zone, u.Count, u.Limit, u.Remaining)
+	if len(lines) == 0 {
+		fmt.Fprintln(w, "  no commits on this day")
+	}
+	if yesterday := s.now.AddDate(0, 0, -1); time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Before(time.Date(yesterday.Year(), yesterday.Month(), yesterday.Day(), 0, 0, 0, 0, time.UTC)) {
+		fmt.Fprintln(w, "  (only yesterday and later are counted: earlier days cannot take new commits)")
+	}
+	for _, c := range lines {
+		id := "-      "
+		if c.ID != "" {
+			id = short(c.ID)
+		}
+		fmt.Fprintf(w, "  %s  %s  %-16s  %s  (%s)\n", id, c.At.Format("2006-01-02 15:04:05 -0700"), c.Email, c.Subject, c.Verdict)
+	}
+	fmt.Fprintln(w, "A commit falls on the date its own timestamp shows; only commits by "+email+" count.")
+	return nil
 }
