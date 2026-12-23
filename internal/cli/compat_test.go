@@ -158,16 +158,12 @@ func runCompatSide(t *testing.T, c compatCase, g, remote, prefix string) compatR
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true", "GIT_PAGER=cat", "PAGER=cat",
 		"TZ=UTC", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0",
 		"G=" + g, "ROOT=" + root, "REMOTE_URL=" + remote,
-		"MAIN=" + prefix + "main", "FEAT=" + prefix + "feature", "TAG=" + prefix + "v1",
+		"PREFIX=" + prefix, "MAIN=" + prefix + "main", "FEAT=" + prefix + "feature", "TAG=" + prefix + "v1",
 	}
 	if remote != "" {
 		// Credentials for a real remote come from the caller's
 		// GIT_CONFIG_COUNT/KEY/VALUE variables (a credential helper).
-		for _, kv := range os.Environ() {
-			if strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") || strings.HasPrefix(kv, "GIT_CONFIG_KEY_") || strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
-				env = append(env, kv)
-			}
-		}
+		env = append(env, credentialEnv()...)
 	}
 	cmd := exec.Command("bash", "-c", compatPrelude+compatSetup+c.script+"\n")
 	cmd.Dir, cmd.Env = filepath.Dir(root), env
@@ -232,7 +228,7 @@ probe() {
 }
 mate() {
 	if [ ! -d "$ROOT/mate" ]; then
-		git clone -q --branch "$MAIN" "$REMOTE" "$ROOT/mate" 2>/dev/null
+		git clone -q --single-branch --no-tags --branch "$MAIN" "$REMOTE" "$ROOT/mate" 2>/dev/null
 		git -C "$ROOT/mate" config user.name Mate
 	fi
 	(cd "$ROOT/mate" && "$@")
@@ -245,7 +241,7 @@ statehash() {
 		for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
 			if [ -e "$(git rev-parse --git-path $f)" ]; then echo "$f"; fi
 		done
-		git ls-remote origin 2>/dev/null || true
+		git ls-remote origin 2>/dev/null | grep -F "/$PREFIX" || true
 	} 2>&1 | sha1sum
 }
 _refuse() {
@@ -282,6 +278,12 @@ cd repo
 c a.txt base
 gat 2026-12-20T09:00:00Z commit -qm base
 git remote add origin "$REMOTE"
+if [ -n "$REMOTE_URL" ]; then
+	# The shared remote holds every case's refs; fetch only this run's own.
+	git config remote.origin.fetch "+refs/heads/$PREFIX*:refs/remotes/origin/$PREFIX*"
+	git config --add remote.origin.fetch "+refs/tags/$PREFIX*:refs/tags/$PREFIX*"
+	git config remote.origin.tagOpt --no-tags
+fi
 git push -q -u origin "$MAIN" 2>/dev/null
 if [ "$G" = gitdrop ]; then gitdrop setup > /dev/null; fi
 `
@@ -556,10 +558,25 @@ func codeNotes(g, d []string) string {
 	return b.String()
 }
 
+// credentialEnv returns the caller's GIT_CONFIG_COUNT/KEY/VALUE variables:
+// the credential helper for GITDROP_COMPAT_REMOTE.
+func credentialEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") || strings.HasPrefix(kv, "GIT_CONFIG_KEY_") || strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 // deleteCompatRefs removes the branches and tags a run made on a real remote.
+// Like the runs, it ignores the user's own Git configuration, so only the
+// credentials given for the test remote are ever offered to it.
 func deleteCompatRefs(t *testing.T, remote, prefix string) {
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	dir := t.TempDir()
+	env := append([]string{"HOME=" + dir, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}, credentialEnv()...)
 	if out, ok := gitTry(env, dir, "init", "-q"); !ok {
 		t.Logf("cleanup: %s", out)
 		return
