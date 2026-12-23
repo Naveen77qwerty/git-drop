@@ -109,9 +109,10 @@ func NewRootCommand(opts Options) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "gitdrop",
 		Short: "Git with a clock: daily commit limits, scheduled commits, a FIFO push queue",
-		Long: `gitdrop is Git with a clock. Commits made with gitdrop get UTC timestamps so
+		Long: `gitdrop is Git with a clock. Commits made with gitdrop get timestamps so
 no day goes over its limit (20 per repository unless changed); a full day's
-commits move to the next day with room. Each branch's local commits form a
+commits move to the next day with room. Days run in one time zone, UTC unless
+"gitdrop limit --timezone" picks another. Each branch's local commits form a
 first-in, first-out queue that "gitdrop push" drains as their time comes, and
 a pre-push hook keeps plain "git push" from sending anything early.
 

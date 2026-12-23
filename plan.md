@@ -99,7 +99,7 @@ Planting a bug in the pre-push hook, and separately one in the allocator, made e
 
 - **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check. (Liveness is a file lock now; see decision 16.)
 - **Old entries.** Dropped entries are marked automatically, and finished entries beyond the newest 1000 are pruned. `doctor` does not offer cleanup.
-- **Missing tooling:** no multi-process commit test. (The recursion guard, the random-history test and `queue --explain` now exist; `--explain` shows no ref per commit and the ledger stores no allocation inputs.)
+- **Missing tooling:** `queue --explain` shows no ref per commit, and the ledger stores no allocation inputs. (The recursion guard, the random-history test, `queue --explain` and a multi-process commit test exist.)
 - **Read-only commands write state.** `queue`, `plan`, `limit` and `doctor` refresh the queue file (reconcile it with Git) and register the repository on first use. They never change Git.
 
 ### Known limits (also in TESTING.md)
@@ -693,25 +693,25 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 ### Task 9.3: Complete user documentation
 
-**Files:** Update `README.md`; create `docs/state-format.md`, `docs/supported-workflows.md`, `docs/recovery.md`.
+**Files:** Update `README.md`; create `docs/state-format.md`, `docs/supported-workflows.md`, `docs/recovery.md`. (As built: one top-level `REFERENCE.md` with all three, since `docs/` holds private notes and is not tracked.)
 
-- [ ] Explain the use case without promising contribution activity or social outcomes.
-- [ ] Document prerequisites, install/build, PATH setup, global/local init, and how Git discovers `gitdrop` as `gitdrop`.
-- [ ] Provide complete examples for config, status, queue, plan, ordinary commit, scheduled commit, force, safe push, doctor, and uninstall.
-- [ ] Document each state file and backup/restore implications; distinguish config from irreplaceable recovery/ledger state.
-- [ ] Document behavior for hook bypass, plain `git commit`, custom hooks, signing, amend, rebase, merge, cherry-pick, worktrees, shallow clone, detached HEAD, tags, force pushes, and unmanaged commits.
-- [ ] Explain UTC date semantics, cap behavior, reservation behavior on failed commits, and how `force` affects the cap and push checks.
-- [ ] Include manual recovery procedures with copy/paste-safe commands only after each command's assumptions are stated.
-- [ ] Add troubleshooting for missing executable/PATH, hook mismatch, config parse error, locked state, and recovery-required operation.
+- [x] Explain the use case without promising contribution activity or social outcomes.
+- [x] Document prerequisites, install/build, PATH setup, global/local init, and how Git discovers `gitdrop` as `gitdrop`.
+- [x] Provide complete examples for config, status, queue, plan, ordinary commit, scheduled commit, force, safe push, doctor, and uninstall.
+- [x] Document each state file and backup/restore implications; distinguish config from irreplaceable recovery/ledger state.
+- [x] Document behavior for hook bypass, plain `git commit`, custom hooks, signing, amend, rebase, merge, cherry-pick, worktrees, shallow clone, detached HEAD, tags, force pushes, and unmanaged commits.
+- [x] Explain time-zone date semantics (was UTC), cap behavior, reservation behavior on failed commits, and how `force` affects the cap and push checks.
+- [x] Include manual recovery procedures with copy/paste-safe commands only after each command's assumptions are stated.
+- [x] Add troubleshooting for missing executable/PATH, hook mismatch, config parse error, locked state, and recovery-required operation.
 
 ### Task 9.4: Release checks and license decision
 
-- [ ] Run `gofmt -w` over Go sources, `go vet ./...`, `go test ./...`, `go test -race ./...`, and `go build -o dist/gitdrop ./cmd/gitdrop` on supported Linux.
-- [ ] Inspect generated `--help` and every README command against implementation.
-- [ ] Verify a fresh install works with no GitHub credentials and an offline local repository.
-- [ ] Verify no command makes network calls except native Git push.
-- [ ] License decided: keep the existing GPL-3.0 `LICENSE`; confirm README metadata matches.
-- [ ] Record known limitations and supported Git/Go version floors in release notes.
+- [x] Run `gofmt -w` over Go sources, `go vet ./...`, `go test ./...`, `go test -race ./...`, and `go build -o dist/gitdrop ./cmd/gitdrop` on supported Linux.
+- [x] Inspect generated `--help` and every README command against implementation. (Found and fixed: the root, `commit` and `--date`/`--at` texts still said days are UTC; README still said there was no remote-change chooser.)
+- [x] Verify a fresh install works with no GitHub credentials and an offline local repository. (A full session ran under `unshare -rn`, with only a downed loopback: setup, limit, overflow, queue, plan, push to a local bare remote, hook refusal, doctor, uninstall.)
+- [x] Verify no command makes network calls except native Git push. (gitdrop has no network code; `net` is linked only through pflag and text/template. Traffic comes from Git: the push, the fetch after a rejected push, and passed-through commands such as `pull`.)
+- [x] License decided: keep the existing GPL-3.0 `LICENSE`; confirm README metadata matches.
+- [x] Record known limitations and supported Git/Go version floors in release notes. (`RELEASE_NOTES.md`; nothing tagged.)
 
 **Acceptance:** A fresh user can install, initialize, schedule a supported commit, inspect the ledger, and have an unsafe push refused, with tested recovery instructions.
 

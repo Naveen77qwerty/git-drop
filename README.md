@@ -19,6 +19,8 @@ Implemented command families:
 - `gitdrop setup`, `doctor`, and `uninstall`
 - passthrough for other Git commands, plus the explicit `gitdrop git <args...>` escape hatch
 
+[REFERENCE.md](REFERENCE.md) has the details: the files gitdrop keeps, what each Git workflow does under it, recovery, and troubleshooting.
+
 ## Install and run from source
 
 Requirements: Go 1.25 or newer and Git 2.41 or newer (gitdrop counts commits with `git log --since-as-filter` and merges pull requests with `git merge-tree --write-tree`). The prototype is developed and tested on Linux.
@@ -175,7 +177,7 @@ The repository's `.git` directory remains the source for branches, commits, remo
 - Local pull requests are local records. A push to a remote does not automatically create or update a hosting-provider PR.
 - GitHub contribution display has rules beyond timestamps, including email association, repository and branch eligibility, and provider processing. gitdrop cannot promise a contribution will appear.
 - Hooks are a safety layer, not a security boundary. A user can bypass them, and state is not coordinated between clones.
-- Remote changes are handled by Git's normal fetch/pull/merge/rebase behavior. gitdrop does not yet provide a separate cloud/local conflict chooser; use Git's conflict resolution and inspect the resulting queue.
+- When the remote has commits you lack, `gitdrop push` makes you choose (yours on top, merge, keep theirs, or overwrite). A rebase or merge can still stop on a conflict, which you resolve with Git as usual.
 - VS Code extension and graph/tree UI are later work. The queue JSON is intended to support editor integrations, but no extension is included yet.
 
 ## Development and testing

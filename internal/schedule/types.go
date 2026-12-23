@@ -1,4 +1,4 @@
-// Package schedule decides which UTC timestamp each commit gets. It is pure:
+// Package schedule decides which timestamp each commit gets. It is pure:
 // no filesystem, clock, Git or environment access. Callers pass the current
 // time and the relevant ledger entries, and persist what comes back.
 package schedule
@@ -72,11 +72,11 @@ type CommitRequest struct {
 	RepositoryID string
 	// Now is the current time. It is an input so results are reproducible.
 	Now time.Time
-	// Date, when set, is the UTC calendar date the user wants (its time of day
-	// is ignored). Nil means "as soon as capacity allows".
+	// Date, when set, is the calendar date the user wants, in Policy.Location,
+	// held as that date's UTC midnight (its time of day is ignored). Nil means "as soon as capacity allows".
 	Date *time.Time
-	// At, when set together with Date, is the exact UTC time of day, as an
-	// offset from midnight. Without At, the first free spread-out slot on Date
+	// At, when set together with Date, is the exact wall-clock time of day in
+	// Policy.Location, as an offset from midnight. Without At, the first free spread-out slot on Date
 	// is used. It is invalid without Date.
 	At *time.Duration
 	// Force allows exceeding the daily limit for this one commit.
@@ -96,7 +96,7 @@ const (
 	// ReasonNow: capacity remains today, so the commit keeps the current time
 	// and no explicit dates are needed.
 	ReasonNow Reason = "now"
-	// ReasonOverflow: today is full, so the commit moved to the next UTC day
+	// ReasonOverflow: today is full, so the commit moved to the next day
 	// with capacity, at the first free spread-out slot.
 	ReasonOverflow Reason = "overflow"
 	// ReasonRequested: the user chose the date (and possibly the time).

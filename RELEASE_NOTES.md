@@ -1,0 +1,42 @@
+# Release notes
+
+## Unreleased: first prototype
+
+Not tagged yet. This is the state of `main` as of 2026-12-23.
+
+### What it does
+
+- **Daily limit.** Each repository allows 20 counted commits a day by default (`gitdrop limit`, per repository or global). Commits are counted from the repository itself, so plain `git commit` counts too. `--fixup` and `--squash` commits, merges and forced commits don't count.
+- **Scheduling.** `gitdrop commit` keeps the current time while today has room. When today is full it asks for a date and time; the default is the next day with room, at hourly slots from 00:00. Without a terminal it takes the default. `--date` and `--at` pick a slot directly.
+- **Time zones.** Days run in one IANA zone, UTC unless set. Each commit counts on the date its own offset shows, the way GitHub places commits.
+- **Push queue.** Each branch's outgoing commits form a FIFO queue. `gitdrop push` sends only the due prefix, and the pre-push hook stops plain `git push` from sending future-dated commits or tags.
+- **Remote changes.** When the remote has commits you lack, `push` asks whether to put yours on top, merge, keep theirs (yours are saved under `refs/gitdrop/kept/`), or overwrite with a lease.
+- **Catch-up.** An optional hourly systemd user timer (`gitdrop setup --global --timer`) pushes what came due while the machine was off.
+- **Git compatibility.** gitdrop wraps merge, rebase, cherry-pick, revert and pull so dates stay in order, and keeps local pull requests (`gitdrop pr`). Every other command passes through to Git; `gitdrop git <args>` always runs plain Git.
+- **Inspection.** `gitdrop queue [--json] [--explain DATE]`, `plan N` and `doctor`.
+
+### Requirements
+
+- Git 2.41 or newer (`git log --since-as-filter`, `git merge-tree --write-tree`).
+- Go 1.25 or newer to build.
+- Linux. That is where it is developed and tested. The catch-up timer needs systemd; elsewhere, run `gitdrop push --all-due` from cron.
+- No network access and no GitHub credentials. The only network traffic comes from Git itself: the push, the fetch gitdrop runs after a rejected push, and commands you pass through, like `pull`.
+
+### Known limits
+
+- **The hook is a safety net, not enforcement.** `git push --no-verify`, another clone, another machine or a client without hooks can push early.
+- **The limit is per clone.** Two clones of one repository each allow the full limit.
+- **Plain `git commit` is not scheduled.** It counts, but it can take a day over the limit.
+- **Squash merges count twice for a while.** A squash-merged local pull request counts twice until its branch is deleted (`gitdrop pr merge N --squash -d` avoids it).
+- **Rebased commits keep their times.** A rebased commit can be dated before its new parent. It still leaves only together with that parent.
+- **No remote, short history.** In a repository without a remote, queue entries older than a branch's 50 newest commits are marked dropped.
+- **Shared hooks directory.** A global `core.hooksPath` puts the hook in that shared directory, so it guards every repository that uses it.
+- **Inspection commands write state.** `queue`, `plan`, `limit` and `doctor` refresh gitdrop's queue file. They never change Git.
+- **Contribution graphs are not promised.** GitHub applies its own rules (email association, default branch, forks), so gitdrop cannot promise how commits show there.
+
+### Verification
+
+- **Tests.** Unit tests, plus 34 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`.
+- **Random-history test.** It drives commits, amends, rebases, merges, resets, pushes and remote divergence against an independent model of the rules. Each seed uses its own time zones. The latest runs: 20 seeds × 150 steps before the divergence actions were added, and 10 × 80 after. Both had 0 violations.
+- **Concurrency test.** Six worktrees commit at once and never exceed the shared limit.
+- **Offline run.** A full session (setup, limit, commit past the limit, queue, plan, push, hook refusal, doctor, uninstall) passed in a network namespace with no interfaces up.

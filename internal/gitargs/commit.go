@@ -50,7 +50,8 @@ type Commit struct {
 	// options (--date, --at).
 	GitArgs []string
 	// Date and At are gitdrop's scheduling options, validated: a calendar
-	// date (YYYY-MM-DD) and a time of day (HH:MM or HH:MM:SS), both UTC.
+	// date (YYYY-MM-DD) and a time of day (HH:MM or HH:MM:SS), both in
+	// gitdrop's time zone.
 	Date *time.Time
 	At   *time.Duration
 
@@ -208,7 +209,7 @@ func (c *Commit) setSchedule(date, at string) error {
 	if date != "" {
 		d, err := time.Parse("2006-01-02", date)
 		if err != nil {
-			return fmt.Errorf("--date takes a UTC calendar date as YYYY-MM-DD, got %q (gitdrop sets the commit dates; Git's own --date is not supported)", date)
+			return fmt.Errorf("--date takes a calendar date as YYYY-MM-DD, got %q (gitdrop sets the commit dates; Git's own --date is not supported)", date)
 		}
 		c.Date = &d
 	}
@@ -229,7 +230,7 @@ func ParseTimeOfDay(s string) (time.Duration, error) {
 			return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute + time.Duration(t.Second())*time.Second, nil
 		}
 	}
-	return 0, fmt.Errorf("--at takes a UTC time of day as HH:MM or HH:MM:SS, got %q", s)
+	return 0, fmt.Errorf("--at takes a time of day as HH:MM or HH:MM:SS, got %q", s)
 }
 
 // resolveLong finds the long option name abbreviates, as Git does: an exact
