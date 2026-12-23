@@ -102,6 +102,8 @@ Queue states:
 
 `gitdrop push` pushes the longest due prefix of the selected branch using an explicit refspec. `--all` checks every local branch in the current repository; `--all-due` checks all registered repositories. It never pushes a later child around an earlier waiting parent. `--dry-run` shows the native Git push without updating the remote.
 
+A branch is pushed to its upstream only when the upstream has the same name, as with Git's default `push.default=simple`. A branch made with `git switch -c feature origin/main` tracks `origin/main`, so `gitdrop push` refuses rather than put feature work on `main`. Run `git branch --unset-upstream feature`, then `gitdrop push -u`, to push it as `origin/feature`. With `git config push.default upstream`, it pushes into the upstream on purpose.
+
 **When the remote has commits you don't** (a teammate pushed, or you amended or rebased commits you had already pushed), a push can't be a fast-forward. gitdrop shows both sides and asks which version wins:
 
 | Choice | Flag | What happens |

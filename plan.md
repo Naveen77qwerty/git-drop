@@ -95,6 +95,16 @@ Planting a bug in the pre-push hook, and separately one in the allocator, made e
 27. **The hook carries its own checksum.** Its last line is the SHA-256 of the lines above it, so an edited hook is recognised without the registry. A registry hash would be lost when `uninstall` unregisters the repository, and the next `setup` would then overwrite the edit. A marked hook without the line (from older gitdrop) counts as gitdrop's. A symbolic link at the hook path is never gitdrop's: it is not replaced, removed or followed.
 28. **`stash`, `am` and `commit-tree` stay pass-through.** A stash is not on a branch, so it never counts or leaves. `am` keeps each patch's author and date: other people's patches do not count, and your own count on their original days. `commit-tree` is plumbing; `gitdrop pr` already uses it with explicit dates. The gap is `am --ignore-date`: its commits are dated now, counted, and not scheduled, like any plain commit. The README says so.
 
+### Found by the real-remote check (2026-12-23)
+
+The check ran against a public GitHub repository on the test account, with GitHub's API as the judge. Commits used the account's noreply address. It confirmed:
+
+- `gitdrop push` sent only the due commits, and GitHub holds them with identical SHAs and `+0530` dates. A commit overflowing to tomorrow stayed home, and a plain `git push` of it was refused by the hook.
+- **Remote changes.** A commit made on GitHub that the clone had not fetched got the push rejected. gitdrop then fetched, saw the divergence and, with no terminal, refused with the choices. `push --rebase` put the local commit on top, keeping its author and committer time, and pushed it.
+- **The contribution graph follows each commit's own offset.** A commit dated 2026-12-23 00:30 +0530 (19:00 UTC on the 22nd) counts on the 23rd. GitHub's contributions API shows 0 commits for the 22nd, even for a query window in UTC that contains that instant, and all 5 commits on the 23rd. This is the rule gitdrop counts by (decision 19). The calendar's one contribution on the 22nd is the day the account was created, with no commits behind it.
+
+29. **A branch is not pushed into an upstream with another name.** `git switch -c feature origin/main` makes `origin/main` the upstream of `feature`, and `gitdrop push` pushed the feature commit onto GitHub's `main`. Git's default (`push.default=simple`) refuses that. gitdrop now refuses too, unless `push.default` is `upstream`, and the hint says how to push it as `origin/feature`. The catch-up timer goes through the same code, so it would have pushed such branches into `main` every hour. (`push_upstream_name.txtar`.)
+
 ### Not built as planned (deviations)
 
 - **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check. (Liveness is a file lock now; see decision 16.)

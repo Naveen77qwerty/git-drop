@@ -67,6 +67,7 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 | detached HEAD | `gitdrop commit` refuses: the commit would be on no branch's queue. `gitdrop git commit` is plain Git. |
 | tags | Pushing a tag that points at a future commit is refused by the hook. |
 | `gitdrop push --force` | Refused. Use `--force-with-lease`. |
+| a branch whose upstream has another name (`git switch -c feature origin/main`) | `push` refuses, like Git's default, so feature work never lands on `main`; the catch-up timer refuses too. `git branch --unset-upstream feature`, then `gitdrop push -u`, pushes it as `origin/feature`. |
 | the remote has commits you lack | `push` asks: yours on top, merge, keep theirs, or overwrite (README, "Queue and push"). |
 | your own pre-push hook | `setup` leaves it alone and asks you to add `gitdrop __pre-push "$@" || exit 1` to it, or to run `setup --no-hook`. |
 | `git push --no-verify`, another clone, another machine, a client without hooks | **Not guarded.** The hook is a local safety net, not an enforcement point. |

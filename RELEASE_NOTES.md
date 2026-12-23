@@ -22,6 +22,10 @@ Not tagged yet. This is the state of `main` as of 2026-12-23.
 - Linux. That is where it is developed and tested. The catch-up timer needs systemd; elsewhere, run `gitdrop push --all-due` from cron.
 - No network access and no GitHub credentials. The only network traffic comes from Git itself: the push, the fetch gitdrop runs after a rejected push, and commands you pass through, like `pull`.
 
+### Fixed by the real-remote check
+
+- `gitdrop push` no longer pushes a branch into an upstream with another name (`git switch -c feature origin/main`). The catch-up timer was affected too. Git's default refuses this, and now gitdrop does as well, unless `push.default` is `upstream`.
+
 ### Known limits
 
 - **The hook is a safety net, not enforcement.** `git push --no-verify`, another clone, another machine or a client without hooks can push early.
@@ -36,7 +40,13 @@ Not tagged yet. This is the state of `main` as of 2026-12-23.
 
 ### Verification
 
-- **Tests.** Unit tests, plus 34 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`.
+- **Tests.** Unit tests, plus 35 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`.
 - **Random-history test.** It drives commits, amends, rebases, merges, resets, pushes and remote divergence against an independent model of the rules. Each seed uses its own time zones. The latest runs: 20 seeds × 150 steps before the divergence actions were added, and 10 × 80 after. Both had 0 violations.
 - **Concurrency test.** Six worktrees commit at once and never exceed the shared limit.
 - **Offline run.** A full session (setup, limit, commit past the limit, queue, plan, push, hook refusal, doctor, uninstall) passed in a network namespace with no interfaces up.
+- **Real GitHub repository.** The check used a test account's repository, with GitHub's API as the judge:
+  - Only due commits arrived, with their SHAs and `+0530` dates intact.
+  - Held commits stayed home, and a plain `git push` was refused.
+  - A commit pushed from elsewhere led to a rejection, a fetch and the divergence choice; `--rebase` resolved it.
+  - The contributions API placed a `00:30 +0530` commit on its own date, not the UTC one.
+  - It also found the upstream-name bug fixed above.

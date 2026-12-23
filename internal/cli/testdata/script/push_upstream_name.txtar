@@ -1,0 +1,51 @@
+# A branch whose upstream has another name (git switch -c feature origin/main
+# sets origin/main as its upstream) is not pushed into that upstream. Git's
+# default, push.default=simple, refuses this, and so does gitdrop, the timer's
+# push --all-due included, so feature work never lands on main by accident.
+# push.default=upstream allows it on purpose.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+exec git switch -qc feature origin/main
+exec git rev-parse --abbrev-ref feature@{upstream}
+stdout '^origin/main$'
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'feature work'
+
+! exec gitdrop push
+stderr '^gitdrop: feature: its upstream is origin/main, a branch with another name; nothing pushed$'
+stderr 'git branch --unset-upstream feature, then gitdrop push -u'
+stderr 'git config push.default upstream'
+! exec gitdrop push --all-due
+stderr 'its upstream is origin/main, a branch with another name'
+exec git -C $WORK/remote.git log --format=%s main
+! stdout 'feature work'
+
+# Pushing under its own name: drop the upstream, then push -u.
+exec git branch --unset-upstream feature
+exec gitdrop push -u
+stdout '^feature: pushed 1 commit to origin/feature$'
+exec git rev-parse --abbrev-ref feature@{upstream}
+stdout '^origin/feature$'
+exec git -C $WORK/remote.git log --format=%s main
+! stdout 'feature work'
+
+# push.default=upstream pushes into a differently named upstream on purpose.
+exec git switch -qc hotfix origin/main
+edit h.txt 1
+exec git add h.txt
+exec gitdrop commit -qm 'hotfix work'
+exec git config push.default upstream
+env GITDROP_NOW=2026-12-22T10:05:00Z
+exec gitdrop push
+stdout '^hotfix: pushed 1 commit to origin/main$'
+exec git -C $WORK/remote.git log --format=%s main
+stdout 'hotfix work'

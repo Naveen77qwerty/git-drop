@@ -204,6 +204,11 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 	}
 	waiting := l.Waiting()
 	target, n := l.PushTarget()
+	if (target != "" || l.Diverged()) && remote == l.Remote {
+		if err := checkUpstreamName(s, l, dest); err != nil {
+			return 1, err
+		}
+	}
 	if target == "" && l.Diverged() && remote == l.Remote && !f.retried {
 		return resolveDiverged(s, l, remote, dest, f)
 	}
@@ -372,6 +377,26 @@ func prePush(opts Options, remote string, in io.Reader) error {
 	}
 	return WithHint(SafetyError(b.String()),
 		fmt.Sprintf("`gitdrop push` sends only what is due; the earliest of these is due at %s", fmtTime(earliest, zone)))
+}
+
+// checkUpstreamName refuses to push a branch into an upstream with another
+// name (`git switch -c feature origin/main` sets one up), as Git's default
+// push.default=simple does, unless push.default is upstream.
+func checkUpstreamName(s *session, l queue.Lane, dest string) error {
+	if l.Branch.Remote != l.Remote || trimHeads(dest) == l.Branch.Name {
+		return nil
+	}
+	mode, _, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, "push.default")
+	if err != nil {
+		return GitError("cannot read push.default", err)
+	}
+	if mode == "upstream" || mode == "tracking" {
+		return nil
+	}
+	name, up := l.Branch.Name, l.Remote+"/"+trimHeads(dest)
+	return WithHint(SafetyError(fmt.Sprintf("%s: its upstream is %s, a branch with another name; nothing pushed", name, up)),
+		fmt.Sprintf("to push it as %s/%s: git branch --unset-upstream %s, then gitdrop push -u; to push into %s on purpose: git config push.default upstream",
+			l.Remote, name, name, up))
 }
 
 // afterRejection runs after git push exited with code. It fetches the
