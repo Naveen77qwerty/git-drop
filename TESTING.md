@@ -41,7 +41,9 @@ echo 1 >> notes.txt; git add notes.txt; gitdrop commit -m "note 1"
 You see `gitdrop: #1 queued for <now> UTC (1 of 3 on <today>)`. Make `note 2` and
 `note 3` the same way (2 of 3, 3 of 3). A commit made in the same second as its
 parent goes one second later ("after the commit it builds on"): a branch never
-goes back in time. `gitdrop queue` lists the three commits as `ready`.
+goes back in time. `gitdrop queue` lists the three commits as `ready`. (Paste
+the three commands at once and a commit moved one or two seconds ahead shows as
+`waiting` until that second passes; run `gitdrop queue` again.)
 
 ### 3.2 A full day asks you for a date
 
