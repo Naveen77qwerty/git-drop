@@ -21,14 +21,16 @@ Implemented command families:
 
 ## Install and run from source
 
-Requirements: Go 1.24 or newer and Git 2.31 or newer. The prototype is developed and tested on Linux.
+Requirements: Go 1.25 or newer and Git 2.40 or newer (gitdrop merges pull requests with `git merge-tree --write-tree`). The prototype is developed and tested on Linux.
 
 ```sh
-go build -o gitdrop ./cmd/gitdrop
-install -Dm755 gitdrop "$HOME/.local/bin/gitdrop"
+go install ./cmd/gitdrop
+gitdrop version
 ```
 
-Make sure `$HOME/.local/bin` is on `PATH`. Use `gitdrop <command>` as shown here; the product command is one word.
+`go install` puts the binary in `$(go env GOPATH)/bin`; make sure that is on `PATH`. `gitdrop version` names the commit the binary was built from. Use `gitdrop <command>` as shown here; the product command is one word.
+
+**To try it by hand, follow [TESTING.md](TESTING.md):** `scripts/sandbox.sh` makes a throwaway repository with a local stand-in for GitHub, and the checklist says what to type and what you should see.
 
 Set up a repository:
 
@@ -88,9 +90,9 @@ gitdrop push --all-due
 
 Queue states:
 
-- **ready**: due now, and the branch history before it is also due; `gitdrop push` can send it.
+- **ready**: `gitdrop push` sends it now: it is due, everything before it is due, and it is on (or behind) the newest due commit of the branch's own first-parent history.
 - **waiting**: its scheduled time is in the future.
-- **blocked**: due now but depends on a waiting commit in the branch history.
+- **blocked**: due now, but stuck behind a waiting commit. A branch only moves along its own first-parent history, so a merged-in commit that is due waits for its merge commit.
 
 `gitdrop push` pushes the longest due prefix of the selected branch using an explicit refspec. `--all` checks every local branch in the current repository; `--all-due` checks all registered repositories. It never pushes a later child around an earlier waiting parent. `--dry-run` shows the native Git push without updating the remote.
 
@@ -105,8 +107,8 @@ gitdrop pr create --base main --title "Add feature"
 gitdrop pr list
 gitdrop pr view 1
 gitdrop pr diff 1
-gitdrop pr comment 1 "Please review the error path"
-gitdrop pr merge 1 --method merge
+gitdrop pr comment 1 -m "Please review the error path"
+gitdrop pr merge 1              # or --squash / --rebase; -d deletes the branch
 ```
 
 The local PR workflow can propose, inspect, comment on, close/reopen, checkout, and merge branch changes. Its merge methods are merge, squash, and rebase. A conflict is surfaced for local resolution; the original branches and commits remain available for inspection.
@@ -159,10 +161,17 @@ go test -race ./...
 go vet ./...
 ```
 
-The CLI integration tests create temporary repositories and local bare remotes. To debug a specific scripted scenario:
+The CLI integration tests are the scenario scripts in `internal/cli/testdata/script/`. Each is a readable story (the commands someone types and what they must see) run against temporary repositories and local bare remotes. To debug one:
 
 ```sh
 go test ./internal/cli -run 'TestScripts/push_fifo' -v -testwork
 ```
+
+`-v` prints every command with its output; `-testwork` keeps the working directory so you can inspect the repositories.
+
+Two environment variables help when debugging by hand:
+
+- `GITDROP_NOW=2026-12-31T12:00:00Z` fixes gitdrop's clock (RFC 3339), for example to push commits scheduled for later without waiting. For testing only; `doctor` warns while it is set.
+- `GITDROP_TRACE=1` logs every Git command gitdrop runs, with its duration, to stderr.
 
 See [plan.md](plan.md) for the implementation map and [LICENSE](LICENSE) for licensing.

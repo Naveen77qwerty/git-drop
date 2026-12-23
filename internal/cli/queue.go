@@ -21,9 +21,11 @@ func newQueueCommand(opts Options) *cobra.Command {
 		Long: `Show the first-in, first-out queue of every branch: the local commits not yet
 on the remote, oldest first, with the time each may leave.
 
-  ready    due, and everything before it is due: gitdrop push sends it
+  ready    gitdrop push sends it now
   waiting  scheduled for later
-  blocked  due, but behind a waiting commit (a branch drains in order)
+  blocked  due, but behind a waiting commit: a branch drains in order, along
+           its own first-parent history, so a due commit from a merged
+           branch waits for its merge commit
 
 --json prints the same as JSON (for editors and scripts).`,
 		Args: usageArgs(cobra.NoArgs),
