@@ -22,9 +22,10 @@ func newCommitCommand(opts Options) *cobra.Command {
 		Short: "Commit with a time from the daily schedule",
 		Long: `Run git commit with author and committer dates from the schedule.
 
-While today (in gitdrop's time zone, UTC unless set) is under the repository's daily limit the commit keeps the
-current time. When today is full you are asked for a date and time; the
-default is the next day with room, at the first free hourly slot from 00:00.
+While today (in gitdrop's time zone, UTC unless set) is under the
+repository's daily limit the commit keeps the current time. When today is
+full you are asked for a date and time; the default is the next day with
+room, at the first free hourly slot from 00:00.
 Without a terminal the default is used. A commit is never dated before the
 commit it builds on, so each branch stays in first-in, first-out order.
 

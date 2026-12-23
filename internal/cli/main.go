@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -93,15 +94,44 @@ func Main(opts Options, args []string) int {
 		// The escape hatch: always Git, even for names gitdrop owns.
 		return passThrough(opts, rest, false)
 	case own && len(global) > 0:
-		return report(UsageError(fmt.Sprintf(
-			"gitdrop %s does not accept a global git option (%s) before it; run it from inside the repository",
-			sub, strings.Join(global, " "))), root, opts.Err)
+		dir, ok := chdirOptions(opts, global)
+		if !ok {
+			return report(UsageError(fmt.Sprintf(
+				"gitdrop %s accepts only -C <path> before it, not %s; run it from inside the repository",
+				sub, strings.Join(global, " "))), root, opts.Err)
+		}
+		opts.Dir = dir
+		root = NewRootCommand(opts)
+		root.SetArgs(args[len(global):])
+		return Execute(root, opts.Err)
 	case own:
 		root.SetArgs(args)
 		return Execute(root, opts.Err)
 	default:
 		return passThrough(opts, args, true)
 	}
+}
+
+// chdirOptions applies global options made only of -C <path> pairs, each
+// relative to the one before as in Git, and returns the directory to run in.
+// ok is false if another global option is present.
+func chdirOptions(opts Options, global []string) (dir string, ok bool) {
+	dir, err := opts.dir()
+	if err != nil {
+		return "", false
+	}
+	for i := 0; i < len(global); i += 2 {
+		if global[i] != "-C" || i+1 >= len(global) {
+			return "", false
+		}
+		if p := global[i+1]; p != "" { // Git ignores an empty -C
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			dir = p
+		}
+	}
+	return dir, true
 }
 
 // passThrough runs git with args. When guard is set it first refuses an alias

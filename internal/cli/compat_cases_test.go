@@ -15,6 +15,8 @@ var compatCases = []compatCase{
 	{name: "commit-message-stdin", script: `printf 'from stdin\n' > ../msg; c b.txt 1; IN=../msg step commit -F -`},
 	{name: "commit-pathspec", script: `put a.txt changed; c b.txt 1; step commit -m only-a -- a.txt`},
 	{name: "commit-include", script: `put a.txt changed; c b.txt 1; step commit -i -m both a.txt`},
+	{name: "commit-from-subdir", script: `mkdir sub; ac sub/f.txt 1 f; put sub/f.txt 2; put a.txt changed; cd sub; step commit -m from-sub f.txt; step commit -am rest; cd ..`},
+	{name: "commit-global-C", script: `c b.txt 1; cd ..; step -C repo commit -m via-C; step -C repo/.. -C repo commit --allow-empty -m via-C-twice; cd repo`},
 	{name: "commit-only", script: `put a.txt changed; c b.txt 1; step commit -o -m just-a a.txt`},
 	{name: "commit-allow-empty", script: `step commit --allow-empty -m empty`},
 	{name: "commit-empty-message", script: `c b.txt 1; step commit --allow-empty-message -m ""`},
@@ -225,6 +227,8 @@ git switch -q "$MAIN"; ac c.txt 1 c; step am ../p/0001-b.patch`},
 	{name: "refuse-git-date", refusal: true, script: `c b.txt 1; refuse "Git's own --date is not supported" commit --date=2026-01-01T00:00:00 -m dated`},
 	{name: "refuse-commit-alias", refusal: true, script: `git config alias.ci commit; c b.txt 1; refuse "is a Git alias for" ci -m via-alias`},
 	{name: "refuse-reset-author", refusal: true, script: `refuse "reset-author" commit --amend --reset-author --no-edit`},
+	{name: "refuse-rebase-ignore-date", refusal: true, script: `ac b.txt 1 b; ac c.txt 1 c; refuse "would date every replayed commit now" rebase --ignore-date HEAD~2`},
+	{name: "refuse-rebase-reset-author-date", refusal: true, script: `ac b.txt 1 b; refuse "would date every replayed commit now" rebase -i --reset-author-date HEAD~1`},
 	{name: "refuse-detached-commit", refusal: true, script: `git switch -q --detach; c b.txt 1; refuse "HEAD is detached" commit -m detached`},
 	{name: "refuse-commit-mid-rebase", refusal: true, script: `git switch -qc "$FEAT"; ac a.txt feat "feat a"; git switch -q "$MAIN"; ac a.txt main "main a"
 git switch -q "$FEAT"; git rebase -q "$MAIN" > /dev/null 2>&1 || true; put a.txt fixed; git add a.txt

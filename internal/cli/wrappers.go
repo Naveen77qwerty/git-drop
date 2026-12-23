@@ -105,8 +105,13 @@ func newRebaseCommand(opts Options) *cobra.Command {
 	return wrapper(opts, "rebase", "Rebase, keeping each commit's scheduled time",
 		`Run git rebase with --committer-date-is-author-date, so every replayed commit
 keeps its scheduled time instead of taking "now". Queue entries follow their
-commits to the new IDs (the author, time and subject identify them).`,
+commits to the new IDs (the author, time and subject identify them). A rebase
+with nothing to do leaves the commits alone. --ignore-date is refused.`,
 		func(s *session, args []string) error {
+			if hasAny(args, "--ignore-date", "--reset-author-date") {
+				return WithHint(UnsupportedError("--ignore-date would date every replayed commit now, skipping the schedule"),
+					"gitdrop rebase keeps each commit's scheduled time; to move one commit, use gitdrop commit --amend --date YYYY-MM-DD (plain Git: `gitdrop git rebase`)")
+			}
 			control := hasAny(args, "--continue", "--abort", "--skip", "--quit", "--edit-todo", "--show-current-patch")
 			gitArgs := []string{"rebase"}
 			if !control && !rebaseIsNoop(s, args) {
@@ -123,7 +128,7 @@ commits to the new IDs (the author, time and subject identify them).`,
 // would need a force push), so gitdrop leaves the flag out.
 func rebaseIsNoop(s *session, args []string) bool {
 	if hasAny(args, "-i", "--interactive", "--onto", "--root", "-x", "--exec", "-f", "--force-rebase",
-		"--no-ff", "--signoff", "--reset-author-date", "--ignore-date", "--autosquash") {
+		"--no-ff", "--signoff", "--autosquash") {
 		return false
 	}
 	upstream, branch := "@{upstream}", "HEAD"

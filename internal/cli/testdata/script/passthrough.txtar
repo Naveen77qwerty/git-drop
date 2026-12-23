@@ -33,9 +33,15 @@ exec git config help.autocorrect immediate
 exec git log --format=%s
 ! stdout 'sneaky|typo'
 
-# Git's global options cannot come before a gitdrop command.
-! exec gitdrop -C .. commit -m x
-stderr 'does not accept a global git option \(-C ..\)'
+# -C works before a gitdrop command, as in Git; other global options would
+# have to reach every Git command gitdrop runs, so they are refused.
+! exec gitdrop -c user.name=x commit -m x
+stderr 'accepts only -C <path> before it, not -c user.name=x'
+cd ..
+exec gitdrop -C repo commit --allow-empty -qm via-C
+exec git -C repo log -1 --format=%s
+stdout '^via-C$'
+cd repo
 
 exec gitdrop version
 stdout '^gitdrop test$'

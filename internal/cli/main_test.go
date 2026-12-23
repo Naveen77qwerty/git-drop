@@ -190,15 +190,21 @@ func TestAutocorrectRuns(t *testing.T) {
 	}
 }
 
-func TestGlobalOptionsBeforeAGitdropCommandAreRefused(t *testing.T) {
+func TestOnlyDashCWorksBeforeAGitdropCommand(t *testing.T) {
 	r := testutil.NewRepo(t)
+	// -C runs the command in that directory, as in Git: git commit itself
+	// reports that nothing is staged in r.
+	res := runMain(t, t.TempDir(), "", "-C", r.Dir, "commit", "-m", "x")
+	if !strings.Contains(res.out, "nothing to commit") {
+		t.Errorf("-C: %+v", res)
+	}
 	for _, args := range [][]string{
-		{"-C", r.Dir, "commit", "-m", "x"},
 		{"-c", "user.name=x", "push"},
 		{"--git-dir=" + r.Dir + "/.git", "commit"},
+		{"-C", r.Dir, "-c", "user.name=x", "commit"},
 	} {
 		res := runMain(t, t.TempDir(), "", args...)
-		if res.code != 2 || !strings.Contains(res.errOut, "global git option") {
+		if res.code != 2 || !strings.Contains(res.errOut, "accepts only -C <path>") {
 			t.Errorf("%v: %+v", args, res)
 		}
 	}
