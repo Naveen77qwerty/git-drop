@@ -1,0 +1,58 @@
+# gitdrop commit refuses repository states where it cannot schedule a commit
+# safely, names the command that gets out of them, and makes no commit:
+# a rebase or cherry-pick in progress, a detached HEAD, and a shallow clone.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -qc side
+edit a.txt side
+gitat 2026-12-01T10:00:00Z commit -qam side
+exec git switch -q main
+edit a.txt main
+gitat 2026-12-01T11:00:00Z commit -qam main
+
+# A rebase stopped on a conflict: only --amend, --fixup and --squash are
+# scheduled until it finishes.
+exec git switch -q side
+! exec git rebase -q main
+! exec gitdrop commit --allow-empty -m during-rebase
+stderr 'a rebase is in progress; only --amend, --fixup and --squash are scheduled during a rebase'
+stderr 'gitdrop rebase --continue'
+exec git rebase --abort
+exec git log -1 --format=%s
+stdout '^side$'
+
+# A cherry-pick stopped on a conflict.
+exec git switch -q main
+! exec git cherry-pick side
+! exec gitdrop commit --allow-empty -m during-pick
+stderr 'a cherry-pick or revert is in progress'
+stderr 'gitdrop cherry-pick --continue'
+exec git cherry-pick --abort
+
+# A revert stopped on a conflict counts the same way.
+! exec git revert --no-edit HEAD~1
+! exec gitdrop commit --allow-empty -m during-revert
+stderr 'a cherry-pick or revert is in progress'
+exec git revert --abort
+exec git log -1 --format=%s
+stdout '^main$'
+
+# A detached HEAD: the commit would be on no branch's queue.
+exec git switch -q --detach HEAD
+! exec gitdrop commit --allow-empty -m detached
+stderr 'HEAD is detached, so the commit would not be on any branch'
+stderr 'gitdrop git commit'
+exec git switch -q main
+
+# A shallow clone cannot count today's commits reliably.
+exec git clone -q --depth 1 file://$WORK/repo $WORK/shallow
+cd $WORK/shallow
+! exec gitdrop commit --allow-empty -m shallow
+stderr 'this is a shallow clone'
+stderr 'git fetch --unshallow'
+exec git log -1 --format=%s
+stdout '^main$'

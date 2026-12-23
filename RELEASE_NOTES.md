@@ -40,9 +40,9 @@ Not tagged yet. This is the state of `main` as of 2026-12-23.
 
 ### Verification
 
-- **Tests.** Unit tests, plus 35 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`.
-- **Random-history test.** It drives commits, amends, rebases, merges, resets, pushes and remote divergence against an independent model of the rules. Each seed uses its own time zones. The latest runs: 20 seeds × 150 steps before the divergence actions were added, and 10 × 80 after. Both had 0 violations.
-- **Concurrency test.** Six worktrees commit at once and never exceed the shared limit.
+- **Tests.** Unit tests, plus 36 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`. Statement coverage is 86.8% across all packages, and 100% in `internal/schedule`.
+- **Random-history test.** It drives commits, amends, rebases, merges, resets, pushes and remote divergence against an independent model of the rules. Each seed uses its own time zones. The latest run, with every action including remote divergence, was 20 seeds × 150 steps: 0 violations. One sample seed made 759 rule checks, 5 teammate pushes and 4 divergence resolutions.
+- **Concurrency test.** Six worktrees commit at once and never exceed the shared limit. It passed 5 runs out of 5.
 - **Offline run.** A full session (setup, limit, commit past the limit, queue, plan, push, hook refusal, doctor, uninstall) passed in a network namespace with no interfaces up.
 - **Real GitHub repository.** The check used a test account's repository, with GitHub's API as the judge:
   - Only due commits arrived, with their SHAs and `+0530` dates intact.

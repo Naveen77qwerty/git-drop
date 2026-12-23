@@ -46,3 +46,29 @@ exec git log --format='%s|%ad|%cd' --date=iso-strict origin/main..main
 stdout '^local for tomorrow\|2026-12-23T00:00:00Z\|2026-12-22T10:00:00Z$'
 exec gitdrop queue
 stdout '#1 .* waiting +commit +local for tomorrow'
+
+# pull.rebase=true in Git's config rebases without the flag: the local commit
+# keeps its scheduled time and no merge commit is made.
+cd $WORK/other
+edit o.txt third
+gitat 2026-12-22T09:45:00Z commit -qam 'third from elsewhere'
+exec git push -q origin main
+cd $WORK/repo
+exec git config pull.rebase true
+exec gitdrop pull -q
+exec git log --merges --format=%s origin/main..main
+! stdout .
+exec git log --format='%s|%ad|%cd' --date=iso-strict origin/main..main
+stdout '^local for tomorrow\|2026-12-23T00:00:00Z\|2026-12-22T10:00:00Z$'
+
+# branch.main.rebase wins over pull.rebase: false means a merge, dated after
+# the local commit.
+cd $WORK/other
+edit o.txt fourth
+gitat 2026-12-22T09:50:00Z commit -qam 'fourth from elsewhere'
+exec git push -q origin main
+cd $WORK/repo
+exec git config branch.main.rebase false
+exec gitdrop pull -q --no-edit
+exec git log -1 --format='%s|%ad' --date=iso-strict
+stdout '^Merge branch .main. of .*\|2026-12-23T00:00:01Z$'
