@@ -1,0 +1,94 @@
+# setup --global sets up gitdrop itself and offers the catch-up timer: a
+# systemd user timer running `gitdrop push --all-due` hourly (Persistent=true
+# catches up after the machine was off). uninstall --global removes it.
+# systemctl here is a fake that logs its arguments; the real systemd is never
+# touched.
+
+mkdir $WORK/bin
+cp $WORK/fake-systemctl $WORK/bin/systemctl
+chmod 0755 $WORK/bin/systemctl
+env PATH=$WORK/bin${:}$PATH
+
+# Outside a repository: the config is created once, nothing else changes.
+exec gitdrop setup --global
+stdout 'Config: .*config.json \(created with the defaults\)'
+stdout 'Daily limit: 20 \(global default\)'
+stdout 'Catch-up timer: not installed'
+! exists $WORK/systemctl.log
+exec gitdrop setup --global --no-timer
+stdout 'config.json \(already there\)'
+! exists $WORK/systemctl.log
+! exec gitdrop setup --global --timer --no-timer
+stderr 'choose one of'
+
+# --timer writes the two units and enables the timer.
+exec gitdrop setup --global --timer
+stdout 'Catch-up timer: gitdrop-push.timer runs `gitdrop push --all-due` every hour'
+grep 'OnCalendar=hourly' $HOME/.config/systemd/user/gitdrop-push.timer
+grep 'Persistent=true' $HOME/.config/systemd/user/gitdrop-push.timer
+grep '^ExecStart=/.* push --all-due$' $HOME/.config/systemd/user/gitdrop-push.service
+grep '^Environment=GIT_TERMINAL_PROMPT=0$' $HOME/.config/systemd/user/gitdrop-push.service
+grep '^Environment=GITDROP_STATE=' $HOME/.config/systemd/user/gitdrop-push.service
+grep '^--user daemon-reload$' $WORK/systemctl.log
+grep '^--user enable --now gitdrop-push.timer$' $WORK/systemctl.log
+
+# Running it again changes nothing.
+cp $HOME/.config/systemd/user/gitdrop-push.service $WORK/service-before
+exec gitdrop setup --global --timer
+cmp $HOME/.config/systemd/user/gitdrop-push.service $WORK/service-before
+
+# Repository setup and doctor report it.
+exec git init -q repo
+cd repo
+exec gitdrop setup
+stdout 'Catch-up timer: installed \(gitdrop-push.timer'
+exec gitdrop doctor
+stdout 'ok    catch-up timer runs /'
+stdout 'warn  the catch-up timer is installed but not enabled'
+cp $WORK/enabled-word $WORK/enabled
+exec gitdrop doctor
+! stdout 'not enabled'
+cd ..
+
+# uninstall --global disables it and removes only gitdrop's files.
+exec gitdrop uninstall --global
+stdout 'Removed the catch-up timer'
+grep '^--user disable --now gitdrop-push.timer$' $WORK/systemctl.log
+! exists $HOME/.config/systemd/user/gitdrop-push.timer
+! exists $HOME/.config/systemd/user/gitdrop-push.service
+exec gitdrop uninstall --global
+stdout 'No catch-up timer installed'
+
+# A unit file gitdrop did not write is never replaced.
+cp $WORK/foreign $HOME/.config/systemd/user/gitdrop-push.service
+! exec gitdrop setup --global --timer
+stderr 'gitdrop-push.service exists and gitdrop did not write it'
+cmp $HOME/.config/systemd/user/gitdrop-push.service $WORK/foreign
+rm $HOME/.config/systemd/user/gitdrop-push.service
+
+# At a terminal setup --global asks; n declines, Enter accepts.
+env TEST_TTY=1
+stdin $WORK/no
+exec gitdrop setup --global
+stderr 'Install an hourly timer that pushes due commits'
+stdout 'Catch-up timer: not installed'
+stdin $WORK/enter
+exec gitdrop setup --global
+stdout 'Catch-up timer: gitdrop-push.timer runs'
+
+-- fake-systemctl --
+#!/bin/sh
+echo "$@" >> "$WORK/systemctl.log"
+case "$*" in
+*is-enabled*) cat "$WORK/enabled" 2>/dev/null || echo disabled ;;
+esac
+exit 0
+-- enabled-word --
+enabled
+-- foreign --
+[Service]
+ExecStart=/bin/true
+-- no --
+n
+-- enter --
+

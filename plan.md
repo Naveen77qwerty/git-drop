@@ -86,12 +86,15 @@ Planting a bug in the pre-push hook, and separately one in the allocator, made e
 24. **A rejected push fetches.** `push` does not fetch first, which would cost a round trip every time. When Git rejects a push, gitdrop fetches that remote. If the branch now turns out to have diverged, it handles that as above. Git's own "git pull" advice is switched off for gitdrop's pushes (`advice.pushUpdateRejected=false`).
 25. **Amending a pushed commit warns.** It is allowed, as in Git, but the warning names `--force-with-lease` before the surprise.
 
+### Catch-up timer (2026-12-23)
+
+26. **The timer is a systemd user unit pair that gitdrop writes and owns.** `gitdrop-push.service` (oneshot, `gitdrop push --all-due`) and `gitdrop-push.timer` (`OnCalendar=hourly`, `Persistent=true`) go in `$XDG_CONFIG_HOME/systemd/user`. Both carry a marker line. Setup refuses to overwrite a unit without the marker, and uninstall removes only marked units. The service sets `GIT_TERMINAL_PROMPT=0`, so a push never hangs on a password, and it copies `GITDROP_CONFIG`/`GITDROP_STATE`/`XDG_*` from the installing shell, so it sees the same repositories. Tests use a fake `systemctl` on PATH. `systemd-analyze --user verify` accepts the units. Not built: a launchd/Task Scheduler equivalent. The README gives cron as the fallback.
+
 ### Not built as planned (deviations)
 
 - **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check. (Liveness is a file lock now; see decision 16.)
 - **Old entries.** Dropped entries are marked automatically, and finished entries beyond the newest 1000 are pruned. `doctor` does not offer cleanup.
 - **Missing tooling:** no `queue --explain` and no multi-process commit test. (The recursion guard and the random-history test now exist.)
-- **Global setup and the timer:** there is no `setup --global` and no systemd timer. Global state is created on first use. `push --all-due` does exist.
 - **Hook ownership** is by marker only: no hash, no backups and no `--force-hooks`. `uninstall --purge` removes this repository's state without a confirmation prompt.
 - **Read-only commands write state.** `queue`, `plan`, `limit` and `doctor` refresh the queue file (reconcile it with Git) and register the repository on first use. They never change Git.
 
@@ -494,10 +497,10 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 **Files:** Create `internal/cli/init.go`, `internal/cli/init_test.go`, `internal/state/registry.go` as needed.
 
-- [ ] Add `gitdrop setup --global` (`init` is Git's command, so gitdrop's is `setup`). Plain `gitdrop setup` inside a repository does global setup if needed and then registers the repository (Task 5.2).
+- [x] Add `gitdrop setup --global` (`init` is Git's command, so gitdrop's is `setup`). Plain `gitdrop setup` inside a repository does global setup if needed and then registers the repository (Task 5.2). (As built: plain `setup` registers and reports the timer; the files it needs are created on first use anyway.)
 - [x] Create directories with private permissions and write default config only when absent. (As built: directories are created on first use; the config file is written only when a limit is set.)
-- [ ] On existing config/ledger, validate and report “already initialized”; never overwrite automatically.
-- [ ] Make repeated global setup idempotent and test no file contents change on second invocation.
+- [x] On existing config/ledger, validate and report “already initialized”; never overwrite automatically. (As built: "already there".)
+- [x] Make repeated global setup idempotent and test no file contents change on second invocation. (`timer.txtar` compares the unit file across runs.)
 
 ### Task 5.2: Implement local registration without hook mutation
 
@@ -723,7 +726,7 @@ The MVP passes every other Git command through unchanged. These tasks add time h
 - [x] `merge` and `pull` (merge commits are not counted today): decide whether merge commits need a date at all. (Status decision 4: dated after both sides, never counted.)
 - [ ] `stash`, `am`, `commit-tree`: decide whether they need handling or stay pass-through.
 - [x] Remote conflicts: when the remote has changes gitdrop does not have, stop and ask which to keep (remote, local Git, or gitdrop's version), then resolve explicitly. (Status decision 22.)
-- [ ] `gitdrop push --all-due` and the systemd user timer for catch-up (see "Running when the computer is off"). (`--all-due` is built; the timer is not.)
+- [x] `gitdrop push --all-due` and the systemd user timer for catch-up (see "Running when the computer is off"). (Status decision 26.)
 - [ ] Opt-in push relay: a local bare repository set as `pushurl`, whose `pre-receive` hook forwards each push to the real remote synchronously and accepts only if the remote accepted (collision 8).
 - [x] Local pull requests: `gitdrop pr` (Status decision 7), added at the user's request on 2026-12-22.
 - [ ] Opt-in IDE shim `gitdrop-git` for the IDE's "path to Git" setting (VS Code `git.path`, JetBrains): `commit` goes to gitdrop with the default slot and no prompt, everything else passes through byte for byte. It must never block waiting for input.
@@ -732,7 +735,7 @@ The MVP passes every other Git command through unchanged. These tasks add time h
 
 | Command | Reads | Writes | Network | Refusal cases |
 |---|---|---|---|---|
-| `gitdrop setup --global` (not built: global state is created on first use) | Global config/state | Creates defaults | None | Invalid existing schema; cannot write private state |
+| `gitdrop setup --global [--timer\|--no-timer]` | Global config/state, systemd user units | Creates defaults if missing; offers the catch-up timer | None | Invalid existing schema; cannot write private state |
 | `gitdrop setup [--no-hook]` (in a repo) | Git repo, global state | Repository registration and the managed `pre-push` hook | None | Unsupported repo or an existing hook gitdrop did not write |
 | `gitdrop limit [N] [--global\|--unset]` | Config | Atomic config replacement when N or `--unset` is given | None | Non-positive/non-integer N |
 | `gitdrop queue [--json]` | Config, queue, repo history | Queue file (reconciled with Git) | None | Missing/invalid state |

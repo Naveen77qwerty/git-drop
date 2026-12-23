@@ -189,6 +189,22 @@ like Git. `gitdrop git commit -m x` is a plain Git commit, not scheduled. After
 `git config alias.ci commit`, `gitdrop ci` is refused, because it would skip
 gitdrop. `gitdrop doctor` checks the setup.
 
+### 3.10 The catch-up timer (optional, touches your real systemd)
+
+This one installs a real systemd user timer, so try it only if you want one:
+
+```sh
+gitdrop setup --global            # asks; answer Enter to install
+systemctl --user list-timers gitdrop-push.timer
+journalctl --user -u gitdrop-push.service    # what each hourly run pushed
+gitdrop uninstall --global        # removes it again
+```
+
+The timer runs `gitdrop push --all-due` for every registered repository,
+including the sandbox's, so run `scripts/sandbox.sh --remove` first if you do
+not want the sandbox pushed. It never asks questions: a branch whose remote
+changed is skipped with a message in the journal.
+
 ## 4. Clean up
 
 ```sh

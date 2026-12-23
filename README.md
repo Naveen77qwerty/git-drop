@@ -131,11 +131,15 @@ The local PR workflow can propose, inspect, comment on, close/reopen, checkout, 
 
 ```sh
 gitdrop setup [--no-hook]
+gitdrop setup --global [--timer | --no-timer]
 gitdrop doctor
 gitdrop uninstall [--purge]
+gitdrop uninstall --global
 ```
 
 `setup` registers the repository and optionally installs a managed pre-push hook. It refuses to overwrite a hook it did not create. `uninstall` removes gitdrop's hook and registration; queue history, local PR data, and per-repository settings are retained unless `--purge` is explicitly given.
+
+**Catch-up timer.** A scheduled commit already carries its final date, so a machine that was off only has to catch up on *pushing*. `gitdrop setup --global` (run anywhere) creates gitdrop's config if it is missing and offers a systemd user timer: every hour it runs `gitdrop push --all-due`, and `Persistent=true` makes systemd run a missed hour once after boot or login. `--timer` installs it without asking. `gitdrop uninstall --global` removes it, and `doctor` checks it. The timer pushes only what is due and only fast-forwards: a branch whose remote changed is left for you. It runs outside your shell, so pushes must not need a prompt. HTTPS with a credential helper works, and so does SSH with a key that has no passphrase. For a key in ssh-agent, run `systemctl --user import-environment SSH_AUTH_SOCK` at login. Without systemd, run `gitdrop push --all-due` hourly from cron.
 
 ### Git passthrough
 

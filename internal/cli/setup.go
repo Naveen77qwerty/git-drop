@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -53,21 +54,43 @@ func shellQuote(s string) string {
 }
 
 func newSetupCommand(opts Options) *cobra.Command {
-	var noHook bool
+	var noHook, global, timer, noTimer bool
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Register this repository and install the pre-push guard",
+		Short: "Set up gitdrop, register this repository and install the pre-push guard",
 		Long: `Register the repository with gitdrop (gitdrop does this on first use anyway)
 and install a pre-push hook that stops plain "git push" from sending commits
 scheduled for later. An existing pre-push hook that gitdrop did not write is
-never replaced.`,
+never replaced.
+
+--global sets up gitdrop itself (its config and state; run it anywhere) and
+offers the catch-up timer: a systemd user timer that runs
+"gitdrop push --all-due" every hour, and once after the machine was off, so
+commits leave when their time comes without you running push. --timer
+installs it without asking; --no-timer does not ask.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			w := cmd.OutOrStdout()
+			if timer && noTimer {
+				return UsageError("choose one of --timer and --no-timer")
+			}
+			var want *bool
+			if timer || noTimer {
+				want = &timer
+			}
+			if global {
+				if noHook {
+					return UsageError("--no-hook is about a repository; --global sets up gitdrop itself")
+				}
+				if err := globalSetup(opts, w); err != nil {
+					return err
+				}
+				return setupTimer(opts, w, want, true)
+			}
 			s, err := openSession(opts)
 			if err != nil {
 				return err
 			}
-			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Repository %s (id %s)\n", s.repo.Root, s.id)
 			fmt.Fprintf(w, "Daily limit: %d (%s)\n", s.limit(), limitSource(s))
 			fmt.Fprintf(w, "Time zone: %s\n", zoneLine(s.zone, s.now))
@@ -76,7 +99,7 @@ never replaced.`,
 			}
 			if noHook {
 				fmt.Fprintln(w, "Pre-push hook: not installed (--no-hook)")
-				return nil
+				return setupTimer(opts, w, want, false)
 			}
 			path, err := installHook(s.repo.HooksPath)
 			if err != nil {
@@ -95,11 +118,71 @@ never replaced.`,
 				return err
 			}
 			fmt.Fprintf(w, "Pre-push hook: %s\n", path)
-			return nil
+			return setupTimer(opts, w, want, false)
 		},
 	}
 	cmd.Flags().BoolVar(&noHook, "no-hook", false, "register without installing the pre-push hook")
+	cmd.Flags().BoolVar(&global, "global", false, "set up gitdrop itself (config, state, catch-up timer); works outside a repository")
+	cmd.Flags().BoolVar(&timer, "timer", false, "install the hourly catch-up timer without asking")
+	cmd.Flags().BoolVar(&noTimer, "no-timer", false, "do not offer the catch-up timer")
 	return cmd
+}
+
+// globalSetup creates gitdrop's state directory and, if there is none, a
+// config file with the defaults. Running it again changes nothing.
+func globalSetup(opts Options, w io.Writer) error {
+	paths, err := pathsFor(opts)
+	if err != nil {
+		return err
+	}
+	created := false
+	var cfg config.Config
+	err = state.WithLock(context.Background(), paths.StateDir, func(*state.Store) error {
+		if _, err := os.Stat(paths.ConfigFile); errors.Is(err, fs.ErrNotExist) {
+			created = true
+			cfg = config.Default()
+			return config.Save(paths, cfg)
+		}
+		cfg, err = config.Load(paths)
+		return err
+	})
+	if err != nil {
+		return StateError("cannot set up gitdrop's files", err)
+	}
+	how := "already there"
+	if created {
+		how = "created with the defaults"
+	}
+	fmt.Fprintf(w, "Config: %s (%s)\n", paths.ConfigFile, how)
+	fmt.Fprintf(w, "State: %s\n", paths.StateDir)
+	fmt.Fprintf(w, "Daily limit: %d (global default)\n", cfg.DailyLimit)
+	fmt.Fprintf(w, "Time zone: %s\n", zoneLine(cfg.Location(), opts.now()))
+	if sys := systemZone(opts); sys != "" && sys != cfg.Location().String() {
+		fmt.Fprintf(w, "  Your system time zone is %s; to count days there: gitdrop limit --timezone %s\n", sys, sys)
+	}
+	return nil
+}
+
+// setupTimer installs the catch-up timer when want says so (or, when ask is
+// set, at a terminal the user agrees), and otherwise reports whether it is
+// there.
+func setupTimer(opts Options, w io.Writer, want *bool, ask bool) error {
+	installed, _ := timerInstalled(opts)
+	switch {
+	case want != nil && *want:
+		return installTimer(opts, w)
+	case installed:
+		fmt.Fprintf(w, "Catch-up timer: installed (%s; gitdrop uninstall --global removes it)\n", timerUnit)
+		return nil
+	case want == nil && ask && opts.Interactive():
+		fmt.Fprint(opts.Err, "Install an hourly timer that pushes due commits, also after the machine was off? [Y/n] ")
+		line, _ := bufio.NewReader(opts.In).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a == "" || a == "y" || a == "yes" {
+			return installTimer(opts, w)
+		}
+	}
+	fmt.Fprintln(w, "Catch-up timer: not installed; due commits leave when you run gitdrop push (gitdrop setup --global --timer adds one)")
+	return nil
 }
 
 // installHook writes the managed pre-push hook into dir, refusing to replace
@@ -133,15 +216,24 @@ func installHook(dir string) (string, error) {
 }
 
 func newUninstallCommand(opts Options) *cobra.Command {
-	var purge bool
+	var purge, global bool
 	cmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Remove the pre-push guard and unregister this repository",
 		Long: `Remove gitdrop's pre-push hook (only if gitdrop wrote it) and unregister the
 repository. The queue history and local pull requests are kept unless --purge
-is given. Commits are never touched: scheduled commits keep their dates.`,
+is given. Commits are never touched: scheduled commits keep their dates.
+
+--global removes the catch-up timer instead (works anywhere); gitdrop's
+config and the repositories' state are kept.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if global {
+				if purge {
+					return UsageError("--purge is about a repository; --global removes the catch-up timer")
+				}
+				return removeTimer(opts, cmd.OutOrStdout())
+			}
 			s, err := openSession(opts)
 			if err != nil {
 				return err
@@ -199,6 +291,7 @@ is given. Commits are never touched: scheduled commits keep their dates.`,
 		},
 	}
 	cmd.Flags().BoolVar(&purge, "purge", false, "also delete this repository's queue, pull requests and settings")
+	cmd.Flags().BoolVar(&global, "global", false, "remove the catch-up timer")
 	return cmd
 }
 
@@ -398,6 +491,15 @@ func newDoctorCommand(opts Options) *cobra.Command {
 			check(err == nil && gitAtLeast(version, 2, 41), version, "Git 2.41 or newer is needed (found: "+version+")")
 			_, lookErr := exec.LookPath("gitdrop")
 			check(lookErr == nil, "gitdrop is on PATH (hooks can run it)", "gitdrop is not on PATH, so the pre-push hook may not find it")
+			if installed, bin := timerInstalled(opts); installed {
+				_, binErr := os.Stat(bin)
+				check(binErr == nil, "catch-up timer runs "+bin, "the catch-up timer runs "+bin+", which is gone (run gitdrop setup --global --timer again)")
+				if enabled, ok := timerEnabled(); ok && !enabled {
+					warn("the catch-up timer is installed but not enabled: systemctl --user enable --now " + timerUnit)
+				}
+			} else {
+				warn("no catch-up timer: due commits leave only when you run gitdrop push (gitdrop setup --global --timer)")
+			}
 			if v, ok := opts.Env("GITDROP_NOW"); ok && v != "" {
 				warn("GITDROP_NOW is set (" + v + "): the clock is fixed, for testing only")
 			}
