@@ -19,7 +19,7 @@ Implemented command families:
 - `gitdrop setup`, `doctor`, and `uninstall`
 - passthrough for other Git commands, plus the explicit `gitdrop git <args...>` escape hatch
 
-[REFERENCE.md](REFERENCE.md) has the details: the files gitdrop keeps, what each Git workflow does under it, recovery, and troubleshooting.
+[COMMANDS.md](COMMANDS.md) is the command guide: every command, when and how to use it, its edge cases, and when it refuses, each checked against plain Git. [REFERENCE.md](REFERENCE.md) has the details: the files gitdrop keeps, what each Git workflow does under it, recovery, and troubleshooting.
 
 ## Install and run from source
 
@@ -102,6 +102,8 @@ Queue states:
 
 `gitdrop push` pushes the longest due prefix of the selected branch using an explicit refspec. `--all` checks every local branch in the current repository; `--all-due` checks all registered repositories. It never pushes a later child around an earlier waiting parent. `--dry-run` shows the native Git push without updating the remote.
 
+Pushes that are not of local branches (a tag, `--tags`, `--delete`, `--mirror`, `--prune`, `--atomic`, a `<src>:<dst>` refspec) run as `git push`, where the pre-push guard checks every commit they would send; gitdrop refuses them when the guard is not installed or `--no-verify` would skip it. Several branch names (`gitdrop push origin main feature`) and `HEAD` stay in the queue, and `--follow-tags` sends only the annotated tags on the commits that leave. A `+<ref>` refspec is refused like `--force`. The push goes where `git push` would: `branch.<name>.pushRemote` and `remote.pushDefault` are followed, and with `remote.<name>.push` refspecs set the push runs as `git push`.
+
 A branch is pushed to its upstream only when the upstream has the same name, as with Git's default `push.default=simple`. A branch made with `git switch -c feature origin/main` tracks `origin/main`, so `gitdrop push` refuses rather than put feature work on `main`. Run `git branch --unset-upstream feature`, then `gitdrop push -u`, to push it as `origin/feature`. With `git config push.default upstream`, it pushes into the upstream on purpose.
 
 **When the remote has commits you don't** (a teammate pushed, or you amended or rebased commits you had already pushed), a push can't be a fast-forward. gitdrop shows both sides and asks which version wins:
@@ -156,9 +158,10 @@ gitdrop checkout -b feature
 gitdrop log --oneline --graph --all
 gitdrop git commit -m "Use plain Git explicitly"
 gitdrop -C ../other-repo status
+gitdrop -C ../other-repo commit -m "works for gitdrop's own commands too"
 ```
 
-Commands gitdrop does not own are passed to Git with the process's input/output streams and exit status. `gitdrop git` always bypasses gitdrop routing, even when the next command name is one gitdrop handles. Git aliases that resolve to a gitdrop-owned command are refused when they would silently bypass scheduling.
+Commands gitdrop does not own are passed to Git with the process's input/output streams and exit status. Before gitdrop's own commands only `-C <path>` is accepted; other global options would not reach the Git commands gitdrop runs. [COMMANDS.md](COMMANDS.md) goes through every command's edge cases and what was checked against plain Git. `gitdrop git` always bypasses gitdrop routing, even when the next command name is one gitdrop handles. Git aliases that resolve to a gitdrop-owned command are refused when they would silently bypass scheduling.
 
 `stash`, `am` and `commit-tree` are passed through unchanged. A stash is not on a branch, so it is never counted or pushed. `am` keeps each patch's original author and date, so applying other people's patches does not use your days. `git am --ignore-date` dates the commits "now": they count, but they are not scheduled, so they can take today over the limit. The same is true of any commit made with plain Git. Plain commits are always counted from the repository, but only `gitdrop commit` (and the wrapped commands) keeps a day under its limit.
 

@@ -105,6 +105,18 @@ The check ran against a public GitHub repository on the test account, with GitHu
 
 29. **A branch is not pushed into an upstream with another name.** `git switch -c feature origin/main` makes `origin/main` the upstream of `feature`, and `gitdrop push` pushed the feature commit onto GitHub's `main`. Git's default (`push.default=simple`) refuses that. gitdrop now refuses too, unless `push.default` is `upstream`, and the hint says how to push it as `origin/feature`. The catch-up timer goes through the same code, so it would have pushed such branches into `main` every hour. (`push_upstream_name.txtar`.)
 
+### Found by the Git compatibility test (2026-12-23)
+
+`TestGitCompat` runs 161 scenarios twice in identical repositories, once as `git` and once as `gitdrop`, and compares each step and the final repository with commits named by content, so the dates gitdrop sets are not differences. The 37 remote scenarios also ran against the GitHub test repository under per-run ref names. [COMMANDS.md](COMMANDS.md) is the guide built from it.
+
+30. **Pushes the queue does not handle run as `git push` behind the guard.** Tags, `--tags`, `--delete`, `--mirror`, `--prune`, `--atomic` and `<src>:<dst>` refspecs failed with "no local branch". The pre-push guard already checks every ref and the full range each would send, so these run as `git push` and the guard decides. Without the guard (no hook that runs `__pre-push`, or not executable), or with `--no-verify`, gitdrop refuses: nothing would check the dates. Plain branch names, several at once and `HEAD`, stay in the queue, since that keeps the due-prefix behaviour. `--follow-tags` rides on the queued push, so only tags on the commits that leave go. A `+<ref>` refspec is refused like `--force`. (`push_passthrough.txtar`, `push_queue_forms.txtar`.)
+31. **The push goes where `git push` would.** `branch.<name>.pushRemote`, then `remote.pushDefault`, then the branch's remote, as Git picks it. A fork workflow pushed to the upstream before. With `remote.<name>.push` refspecs set, Git maps even bare branch names through them, so such a push runs as `git push` (decision 30). `--all` takes each branch's own push remote; Git takes the current branch's. (`push-push-default`, `push-branch-push-remote`, `push-remote-push-refspec`.)
+32. **A rebase with nothing to do changes nothing.** `--committer-date-is-author-date` implies `--force-rebase`, so an up-to-date `gitdrop rebase` rewrote every commit and the branch fell out of step with its remote. gitdrop leaves the flag out when the upstream is already an ancestor and no option asks for a rewrite (`-i`, `--onto`, `--root`, `-x`, `-f`, `--no-ff`, `--signoff`, `--autosquash`).
+33. **A revert's commit is the user's commit.** `gitdrop commit` after a conflicted `revert` or after `revert -n` was refused as a cherry-pick in progress; it now takes a slot. A cherry-pick stays refused: its commit should keep the original's author date, which `cherry-pick --continue` does.
+34. **`rebase --ignore-date` and `--reset-author-date` are refused**, like `commit --reset-author`: they date every replayed commit now, so queued commits become due at once and today can go over its limit. `gitdrop git rebase --ignore-date` is the way out. `am --ignore-date` stays a pass-through gap (decision 28).
+35. **`-C <path>` works before gitdrop's own commands.** Scripts and editors call `git -C <repo> ...`, and `-C` only changes the starting directory, so it cannot skip scheduling. Several `-C` build on each other, as in Git. `-c`, `--git-dir` and the rest stay refused: they would have to reach every Git command gitdrop runs.
+36. **"Not inside a Git repository" is not a usage error.** The command line is fine, so gitdrop prints one line (and the hint) and exits 1, instead of the command's whole usage text and exit 2.
+
 ### Not built as planned (deviations)
 
 - **Dead reservations.** One is finalized if a commit with its reserved author second exists, and canceled otherwise. There is no `recovery_required` state and no expected-HEAD check. (Liveness is a file lock now; see decision 16.)
@@ -177,7 +189,7 @@ gitdrop is meant to behave like Git for **every** Git command, with time handled
 
 - **D1 Counting is derived from the repository** (author date bucketed by the commit's own offset, mailmap email, non-merge, `--branches --remotes HEAD` in a window, deduplicated by email + author timestamp + subject, exempt `fixup!`/`squash!`/`amend!`, forced commits excluded by the same key).
 - **D2 Both dates are set to the scheduled time at creation; the push guard uses the later of the two.**
-- **D3 Names gitdrop owns never fall through to Git, and git's global options before them are refused.**
+- **D3 Names gitdrop owns never fall through to Git, and git's global options before them are refused** (except `-C <path>`, which only picks the directory; see decision 35).
 - **D4 Everything else is a pure pass-through with no gitdrop bookkeeping.**
 - **D5 Past dates and times are refused; a full day overflows to the next day with room; an explicit full day is refused, never moved.**
 - **D6 `--amend` keeps the author date and never changes the count (committer date = later of old and now); `-C/-c` take the scheduled dates; `fixup!`/`squash!` are exempt from the cap.**
@@ -362,7 +374,7 @@ Failure before Git creates a commit (a failing user hook, an aborted editor, not
 
 - [x] `cli.Main(opts, args)` is the entry point: gitdrop's own commands run through the Cobra tree; any other command runs `git` with the same arguments, the user's stdin/stdout/stderr, and the exit status mirrored, adding no output of its own.
 - [x] `RunInteractive` inherits the environment untouched (no locale override), reports Git's exit status without treating it as an error, maps death by signal to 128+signal, and ignores SIGINT/SIGQUIT while Git runs so an interrupt reaches the pager or editor and not the wrapper.
-- [x] Git's global options (`-C dir`, `-c k=v`, `--git-dir=...`) work for pass-through. Before one of gitdrop's own commands they are refused with a usage error, so scheduling cannot be skipped by accident.
+- [x] Git's global options (`-C dir`, `-c k=v`, `--git-dir=...`) work for pass-through. Before one of gitdrop's own commands they are refused with a usage error, so scheduling cannot be skipped by accident. (`-C` was allowed later: decision 35.)
 - [x] Names gitdrop owns or will own (`commit force push queue plan limit setup doctor uninstall`) are reserved and report "not available yet" instead of falling through to Git. Remove a name from the reserved list when its command is registered.
 - [x] `gitdrop help <git command>` goes to Git; bare `gitdrop`, `help`, `-h` and `--help` show gitdrop's help.
 - [x] Add `gitdrop git <args>` (always runs Git) when the first reserved command lands.

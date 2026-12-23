@@ -114,6 +114,10 @@ only; Git itself keeps the real clock):
 env GITDROP_NOW=2026-12-31T12:00:00Z gitdrop push
 ```
 
+Tags and refspecs go through the hook too. `git tag v1 && gitdrop push origin v1`
+works on a due commit; a tag on a waiting commit is refused with the same
+`refusing to push` message.
+
 In `gitdrop queue`, `ready` means `gitdrop push` sends it now, `waiting` means
 scheduled for later, and `blocked` means due but stuck behind a waiting commit
 (a branch only moves along its own history, so a merged-in commit waits for
@@ -187,7 +191,8 @@ not GitHub pull requests.
 `gitdrop status`, `gitdrop log --oneline`, `gitdrop switch -c x` behave exactly
 like Git. `gitdrop git commit -m x` is a plain Git commit, not scheduled. After
 `git config alias.ci commit`, `gitdrop ci` is refused, because it would skip
-gitdrop. `gitdrop doctor` checks the setup.
+gitdrop. `gitdrop doctor` checks the setup. [COMMANDS.md](COMMANDS.md) lists
+every command's edge cases if you want to try more.
 
 ### 3.10 The catch-up timer (optional, touches your real systemd)
 

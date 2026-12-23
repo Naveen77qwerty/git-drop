@@ -57,16 +57,18 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 | `-S` / `-s` | Works. The signature covers the final dates, and the key is needed at commit time. |
 | plain `git commit` (also IDE buttons) | Counted (gitdrop counts from the repository), **not scheduled**, so it can take a day over the limit. The hook still holds it back if it is dated in the future. |
 | `gitdrop merge`, `gitdrop pull` | The merge commit is dated now, or just after the later side if that side is scheduled later. It never counts. |
-| `gitdrop rebase`, `pull --rebase` | Commits keep their author dates (so each counts once). `gitdrop rebase` also keeps the committer date equal to the author date. |
+| `gitdrop rebase`, `pull --rebase` | Commits keep their author dates (so each counts once). `gitdrop rebase` also keeps the committer date equal to the author date. An up-to-date rebase changes nothing. `rebase --ignore-date` is refused: it would date every replayed commit now. |
 | `gitdrop cherry-pick` | The copy keeps the author date, so a commit and its copy count once. |
-| `gitdrop revert` | Each revert commit gets its own slot. A range is reverted one commit at a time. |
+| `gitdrop revert` | Each revert commit gets its own slot. A range is reverted one commit at a time. A `gitdrop commit` that finishes a conflicted revert, or follows `revert -n`, takes a slot too. |
 | `git am`, `git stash`, `git commit-tree` | Passed through. `am --ignore-date` behaves like a plain commit. |
 | `git reset`, deleting a branch | Commits that leave every branch and remote ref stop counting. Their queue entries are marked dropped. |
 | linked worktrees | One repository: one id, one queue, one limit. |
 | shallow clone | `gitdrop commit` refuses until `git fetch --unshallow`, because the count would be incomplete. |
 | detached HEAD | `gitdrop commit` refuses: the commit would be on no branch's queue. `gitdrop git commit` is plain Git. |
-| tags | Pushing a tag that points at a future commit is refused by the hook. |
-| `gitdrop push --force` | Refused. Use `--force-with-lease`. |
+| tags, `--tags`, `--delete`, refspecs | `gitdrop push` runs them as `git push`; the hook refuses any that would send a future commit. Without the hook, or with `--no-verify`, gitdrop refuses them. |
+| `remote.pushDefault`, `branch.<name>.pushRemote`, `remote.<name>.push` | Followed, as by `git push`: a fork workflow pushes to the fork. |
+| `gitdrop -C <path> <command>` | Works. Other global options (`-c`, `--git-dir`) are refused before gitdrop's own commands. |
+| `gitdrop push --force`, `gitdrop push origin +main` | Refused. Use `--force-with-lease`. |
 | a branch whose upstream has another name (`git switch -c feature origin/main`) | `push` refuses, like Git's default, so feature work never lands on `main`; the catch-up timer refuses too. `git branch --unset-upstream feature`, then `gitdrop push -u`, pushes it as `origin/feature`. |
 | the remote has commits you lack | `push` asks: yours on top, merge, keep theirs, or overwrite (README, "Queue and push"). |
 | your own pre-push hook | `setup` leaves it alone and asks you to add `gitdrop __pre-push "$@" || exit 1` to it, or to run `setup --no-hook`. |
