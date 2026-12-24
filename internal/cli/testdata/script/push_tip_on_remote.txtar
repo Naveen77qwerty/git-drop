@@ -1,0 +1,45 @@
+# A branch whose commits are all on the remote already, under another branch,
+# has no outgoing commits, yet its own remote branch can be behind or not
+# exist: staging fast-forwarded to main, or a release branch cut from
+# origin/main. Pushing it moves or creates its remote branch, as git push
+# does; nothing it sends is new to the remote, so no date is checked. --all
+# and the timer leave such branches alone, so a local branch with nothing of
+# its own is never published on its own.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git push -q origin main:staging
+exec git branch -q --track staging origin/staging
+edit a.txt more
+gitat 2026-12-20T09:00:00Z commit -qam more
+exec gitdrop push
+stdout '^main: pushed 1 commit to origin/main$'
+
+exec git switch -q staging
+exec git merge -q --ff-only main
+exec gitdrop push
+stdout '^staging: pushed to origin/staging \(no new commits\)$'
+exec git --git-dir=$WORK/remote.git rev-parse staging
+cp stdout $WORK/staging
+exec git --git-dir=$WORK/remote.git rev-parse main
+cmp stdout $WORK/staging
+
+exec git switch -q -c release origin/main --no-track
+exec gitdrop push -u origin release
+stdout '^release: pushed to origin/release \(no new commits\)$'
+exec git rev-parse --abbrev-ref release@{upstream}
+stdout '^origin/release$'
+exec gitdrop push
+stdout '^release: nothing to push$'
+
+exec git switch -q -c tmp origin/main --no-track
+exec gitdrop push --all
+! stdout 'tmp: pushed'
+exec gitdrop push --all-due
+! exec git --git-dir=$WORK/remote.git rev-parse -q --verify refs/heads/tmp

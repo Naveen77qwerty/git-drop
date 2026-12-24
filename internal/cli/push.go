@@ -372,6 +372,15 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 	}
 	waiting := l.Waiting()
 	target, n := l.PushTarget()
+	// No outgoing commit, yet the remote branch may be behind the branch or
+	// missing: everything it needs is on another remote branch already
+	// (staging fast-forwarded to main, a release branch cut from
+	// origin/main). git push moves or creates it, and sends nothing new.
+	// --all and the timer leave such a branch alone, so a branch with no
+	// commits of its own is never published on its own.
+	if target == "" && len(l.Commits) == 0 && !f.all && remoteBehind(s, remote, dest, l.Branch.Tip) {
+		target = l.Branch.Tip
+	}
 	if (target != "" || l.Diverged()) && own {
 		if err := checkUpstreamName(s, l, dest); err != nil {
 			return 1, err
@@ -421,11 +430,25 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 		verb = "would push"
 	}
 	msg := fmt.Sprintf("%s: %s %s to %s/%s", l.Branch.Name, verb, plural(n, "commit", "commits"), remote, trimHeads(dest))
+	if n == 0 {
+		msg = fmt.Sprintf("%s: %s to %s/%s (no new commits)", l.Branch.Name, verb, remote, trimHeads(dest))
+	}
 	if len(waiting) > 0 {
 		msg += fmt.Sprintf("; %s, next at %s", plural(len(waiting), "commit waits", "commits wait"), s.fmtTime(l.NextAt()))
 	}
 	fmt.Fprintln(out, msg)
 	return 0, nil
+}
+
+// remoteBehind reports whether remote's dest, as its remote-tracking ref
+// shows it, is missing or behind tip.
+func remoteBehind(s *session, remote, dest, tip string) bool {
+	id, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/remotes/"+remote+"/"+trimHeads(dest))
+	if err != nil {
+		return true // not there yet
+	}
+	ok, err := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, id, tip)
+	return id != tip && err == nil && ok
 }
 
 // pushAllDue pushes every lane of every registered repository.
