@@ -371,6 +371,11 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 			return 1, err
 		}
 	}
+	if (target != "" || l.Diverged()) && remote == l.Remote {
+		if err := checkFetched(s, l, dest); err != nil {
+			return 1, err
+		}
+	}
 	if target == "" && l.Diverged() && own && !f.retried {
 		return resolveDiverged(s, l, remote, dest, f)
 	}
@@ -562,6 +567,25 @@ func checkUpstreamName(s *session, l queue.Lane, dest string) error {
 	return WithHint(SafetyError(fmt.Sprintf("%s: its upstream is %s, a branch with another name; nothing pushed", name, up)),
 		fmt.Sprintf("to push it as %s/%s: git branch --unset-upstream %s, then gitdrop push -u; to push into %s on purpose: git config push.default upstream",
 			l.Remote, name, name, up))
+}
+
+// checkFetched refuses a push the queue could not see land. The queue reads
+// what is on the lane's remote from its remote-tracking refs, and git push
+// updates one only for a branch the remote's fetch refspecs include; a clone
+// made with --single-branch includes just one. The commits pushed to any
+// other branch would stay outgoing, and every later push would report them
+// pushed again.
+func checkFetched(s *session, l queue.Lane, dest string) error {
+	ok, err := git.Fetches(s.ctx, s.opts.Git, s.repo.Root, l.Remote, dest)
+	if err != nil {
+		return GitError("cannot read remote."+l.Remote+".fetch", err)
+	}
+	if ok {
+		return nil
+	}
+	r, name := l.Remote, trimHeads(dest)
+	return WithHint(SafetyError(fmt.Sprintf("%s: this clone does not fetch %s/%s, so gitdrop could not tell what reached it; nothing pushed", l.Branch.Name, r, name)),
+		fmt.Sprintf("add it to remote.%s.fetch: git remote set-branches --add %s %s, then push again (if %s already has %s, git fetch %s first)", r, r, name, r, name, r))
 }
 
 // afterRejection runs after git push exited with code. It fetches the

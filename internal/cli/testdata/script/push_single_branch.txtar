@@ -1,0 +1,80 @@
+# A clone that fetches only some branches (git clone --single-branch, or a
+# --depth clone, which keeps its one branch after git fetch --unshallow) gets
+# no remote-tracking branch for another branch it pushes. The queue would
+# never see such a push land: the commits stayed outgoing, and every later
+# push and every timer run reported them pushed again. gitdrop refuses the
+# push, push --all-due included, and the hint says how to fetch the branch.
+
+exec git init -q --bare remote.git
+exec git init -q seed
+cd seed
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q origin main
+cd ..
+exec git clone -q --single-branch remote.git single
+cd single
+exec git config --get-all remote.origin.fetch
+stdout '^\+refs/heads/main:refs/remotes/origin/main$'
+
+exec git switch -qc feat
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'feature work'
+
+! exec gitdrop push -u origin feat
+! stdout .
+stderr '^gitdrop: feat: this clone does not fetch origin/feat, so gitdrop could not tell what reached it; nothing pushed$'
+stderr '^hint: add it to remote.origin.fetch: git remote set-branches --add origin feat, then push again \(if origin already has feat, git fetch origin first\)$'
+! exec gitdrop push --all-due
+! stdout pushed
+stderr 'this clone does not fetch origin/feat'
+exec git ls-remote --heads $WORK/remote.git feat
+! stdout .
+
+# Following the hint: the push creates origin/feat, so the upstream is set
+# and the queue drains.
+exec git remote set-branches --add origin feat
+exec gitdrop push -u origin feat
+stdout '^feat: pushed 1 commit to origin/feat$'
+! stderr 'could not set the upstream'
+exec git rev-parse --abbrev-ref feat@{upstream}
+stdout '^origin/feat$'
+exec gitdrop queue
+stdout 'Nothing outgoing'
+exec gitdrop push
+stdout '^feat: nothing to push$'
+
+# A branch origin already has (pushed with plain git here) is refused too,
+# instead of being reported pushed again. Once fetched, nothing is outgoing.
+exec git switch -qc fix
+edit x.txt 1
+exec git add x.txt
+exec gitdrop commit -qm 'fix work'
+env GITDROP_NOW=2026-12-22T10:05:00Z
+exec git push -q origin fix
+! exec gitdrop push origin fix
+! stdout .
+stderr 'this clone does not fetch origin/fix'
+exec git remote set-branches --add origin fix
+exec git fetch -q origin
+exec gitdrop push origin fix
+stdout '^fix: nothing to push$'
+
+# A pattern refspec fetches only the branches it matches.
+exec git config --replace-all remote.origin.fetch '+refs/heads/f*:refs/remotes/origin/f*'
+exec git switch -qc wip
+exec gitdrop commit --allow-empty -qm wip
+! exec gitdrop push origin wip
+stderr 'this clone does not fetch origin/wip'
+
+# A negative refspec (^) does not stop the push: git push still updates the
+# remote-tracking ref of a branch it excludes, so the queue drains.
+exec git config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+exec git config --add remote.origin.fetch '^refs/heads/wip'
+exec gitdrop push origin wip
+stdout '^wip: pushed 1 commit to origin/wip$'
+exec gitdrop queue
+stdout 'Nothing outgoing'
