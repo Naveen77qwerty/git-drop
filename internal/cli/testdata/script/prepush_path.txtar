@@ -29,6 +29,7 @@ cp $WORK/old-hook .git/hooks/pre-push
 exec gitdrop doctor
 stdout '^ok    pre-push hook installed$'
 ! stdout 'changed since'
+stdout 'pre-push hook .* is not the one this gitdrop writes.*run gitdrop setup'
 exec gitdrop setup
 cmp .git/hooks/pre-push $WORK/current-hook
 cp $WORK/oldest-hook .git/hooks/pre-push

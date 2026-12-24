@@ -613,7 +613,7 @@ func newDoctorCommand(opts Options) *cobra.Command {
 			}
 			fmt.Fprintf(w, "ok    repository %s (id %s, limit %d a day)\n", s.repo.Root, s.id, s.limit())
 			hook := filepath.Join(s.repo.HooksPath, "pre-push")
-			hs, _, err := inspectHook(hook)
+			hs, data, err := inspectHook(hook)
 			switch {
 			case err != nil:
 				check(false, "", "cannot read the pre-push hook: "+err.Error())
@@ -624,6 +624,11 @@ func newDoctorCommand(opts Options) *cobra.Command {
 			default:
 				if hs == hookEdited {
 					warn("the pre-push hook at " + hook + " was changed since gitdrop wrote it; check it still runs `gitdrop __pre-push`")
+				}
+				if hs == hookOurs && string(data) != hookScript() {
+					// An older form finds gitdrop on PATH only, which the
+					// timer's PATH (and an IDE's) may lack.
+					warn("the pre-push hook at " + hook + " is not the one this gitdrop writes (older, or for a gitdrop elsewhere); run gitdrop setup to update it")
 				}
 				info, _ := os.Stat(hook)
 				check(info != nil && info.Mode()&0o111 != 0, "pre-push hook installed", "the pre-push hook is not executable: "+hook+" (chmod +x it)")

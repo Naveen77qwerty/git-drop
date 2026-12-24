@@ -73,6 +73,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **Commands started at once in a new repository could each give it a different ID.** Its ID is now created under the state lock, so they agree.
 - **`--no-push-option -o x` sent no push option**, and `--no-follow-tags --follow-tags` followed no tags: gitdrop reordered them. They now reach Git in the order given.
 - **`gitdrop merge -` and a bare `gitdrop merge` could date the merge before its other side.** That side now sets the floor too.
+- **`doctor` said `ok` for an old pre-push hook** that the timer could not run (it finds gitdrop on PATH only). It now says to run `gitdrop setup`.
 
 ### Known limits
 

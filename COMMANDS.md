@@ -1029,7 +1029,8 @@ failure with the fix). It looks at:
 - the catch-up timer;
 - `GITDROP_NOW` (a fixed clock, for tests only);
 - the repository's registration and limit;
-- the pre-push hook: missing, not gitdrop's, edited, or not executable;
+- the pre-push hook: missing, not gitdrop's, edited, older than the one
+  `setup` writes now, or not executable;
 - commits kept by `push --keep-remote`, with the commands to restore or drop
   them.
 
@@ -1262,7 +1263,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 69.
+[plan.md](plan.md) lists them as decisions 43 to 70.
 
 **Run it yourself**
 
