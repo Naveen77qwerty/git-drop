@@ -31,7 +31,7 @@ Not tagged yet. This is the state of `main` as of 2026-12-23.
 A differential test runs 161 scenarios twice, once with `git` and once with `gitdrop`, and compares each step and the final repository. 37 of them also ran against GitHub. It found:
 
 - **Tag and refspec pushes failed.** `gitdrop push origin v1`, `--tags`, `--delete` and `main:other` said `no local branch`. They now run as `git push` behind the pre-push guard, and are refused when the guard is missing or `--no-verify` would skip it. Several branch names and `HEAD` stay in the queue; `--follow-tags` sends only tags on the commits that leave; `+<ref>` is refused like `--force`.
-- **Push config was ignored.** `remote.pushDefault` and `branch.<name>.pushRemote` (a fork workflow) sent commits to the upstream instead of the fork; `remote.<name>.push` refspecs were ignored. All three are followed now.
+- **Push config was ignored.** `remote.pushDefault` and `branch.<name>.pushRemote` (a fork workflow) sent commits to the upstream instead of the fork; `remote.<name>.push` refspecs were ignored. All three are followed now, and the queue measures a fork-workflow branch against the fork, so a commit already there is not pushed again.
 - **An up-to-date rebase rewrote every commit**, so the branch needed a force push. It now changes nothing, as in Git.
 - **A revert could not be finished with `gitdrop commit`** after a conflict or `revert -n`. It now takes a slot like any commit.
 - **`rebase --ignore-date` skipped the schedule**, making queued commits due at once. It is refused now, like `commit --reset-author`.

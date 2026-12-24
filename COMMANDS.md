@@ -614,7 +614,9 @@ gitdrop push [<remote>] <tag | refspec>... [git push options]
   pull from upstream, push to your fork). It also follows `push.default`: a
   branch is not pushed into an upstream with another name. With
   `remote.<name>.push` refspecs set (Gerrit's `HEAD:refs/for/main`, say),
-  the push runs as `git push` so Git applies them.
+  the push runs as `git push` so Git applies them. The queue measures each
+  branch against that same remote, so `gitdrop queue` shows `main ->
+  fork/main` in a fork workflow.
 
 **Use it when** you want your due commits on the remote. Run it whenever you
 like: it never sends anything early. `--all-due` is for the catch-up timer or
@@ -650,7 +652,7 @@ gitdrop push --dry-run               # "would push ..."
 | Pushing to a URL instead of a remote name | Works. The guard assumes the URL has none of your commits and checks them all. |
 | `-o`/`--push-option`, `-q`, `-v`, `--force-if-includes` | Passed to `git push`. |
 | `--all` with no remote named | Each branch goes to its own push remote. (Git would use the current branch's remote for all of them.) |
-| Pushing to a fork (`remote.pushDefault`, `pushRemote`) | The queue still measures against the branch's upstream. Commits on the fork but not upstream stay `ready`, and each push reports them as pushed again (Git says `Everything up-to-date`) until they reach the upstream. |
+| Pushing to a fork (`remote.pushDefault`, `pushRemote`) | The branch goes to the fork under its own name, as with `git push`. A commit already on the fork is done. New commits upstream don't block a push that fast-forwards the fork, and upstream commits the fork lacks go along. |
 
 **When it does not work**
 
@@ -660,12 +662,14 @@ gitdrop push --dry-run               # "would push ..."
 | `push origin +main` | `refspec "+main" forces the push, like --force: it can overwrite work on the remote` | `--force-with-lease`. |
 | a diverged branch, no terminal | `main: origin/main has commits that main does not; nothing pushed` | Add `--rebase`, `--merge`, `--keep-remote` or `--force-with-lease`. |
 | a branch whose upstream has another name | `feature: its upstream is origin/main, a branch with another name; nothing pushed` | `git branch --unset-upstream feature`, then `gitdrop push -u`; or `git config push.default upstream`. |
-| a tag, refspec or `--tags` without the guard | `this push runs as git push, and the pre-push guard that checks its dates is not installed` | `gitdrop setup`, or `gitdrop git push ...`. |
+| a tag, refspec or `--tags` without the guard (the hook is missing, not executable, or not gitdrop's) | `this push runs as git push, and the pre-push guard that checks its dates is not installed` | `gitdrop setup`, or `gitdrop git push ...`. |
 | `--no-verify` with a tag or refspec | `--no-verify would skip the pre-push guard that checks this push's dates` | `gitdrop git push --no-verify ...` |
 | `--rebase`/`--merge`/`--keep-remote` with a tag or refspec | `--rebase, --merge and --keep-remote work on branch pushes, not on tags or refspecs` | Push the branch and the tag separately. |
 | `--all` with a branch name, a tag or `--tags` | `--all pushes every branch through the queue; push tags and other refs separately` | Two pushes. |
 | on a detached HEAD, no branch named | `HEAD is detached, so there is no branch to push` | `gitdrop push origin <branch>`. |
 | a branch with no remote | `branch main has no remote to push to` | `git remote add origin <url>`. |
+| a push remote that does not exist | `main pushes to remote "nosuch", which does not exist` | Fix `branch.main.pushRemote` or `remote.pushDefault`. |
+| a branch with no commits yet | `main has no commits yet, so there is nothing to push` | Commit first. |
 
 **Plain `git push`.** The guard runs `gitdrop __pre-push` and refuses a push
 that would send a commit dated later than now. It lists the commits and the
@@ -675,10 +679,12 @@ earliest time one is due. `git push --no-verify` skips it.
 `push-after-amend`, `push-rejected-teammate`, `push-dry-run`, `push-all`,
 `push-explicit-branch`, `push-refspec`, `push-tag`, `push-tags-flag`,
 `push-delete`, `push-head`, `push-two-branches`, `push-follow-tags`,
-`push-push-default`, `push-branch-push-remote`, `push-remote-push-refspec`,
+`push-push-default`, `push-branch-push-remote`, `push-fork-upstream-moved`,
+`push-remote-push-refspec`,
 `plain-push-through-hook`, `refuse-push-force`, `refuse-push-plus-refspec`,
 `refuse-push-upstream-name` (all also against GitHub);
 [push_fifo.txtar](internal/cli/testdata/script/push_fifo.txtar),
+[push_fork.txtar](internal/cli/testdata/script/push_fork.txtar),
 [push_options.txtar](internal/cli/testdata/script/push_options.txtar),
 [push_passthrough.txtar](internal/cli/testdata/script/push_passthrough.txtar),
 [push_queue_forms.txtar](internal/cli/testdata/script/push_queue_forms.txtar),

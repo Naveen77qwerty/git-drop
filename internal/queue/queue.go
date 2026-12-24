@@ -17,6 +17,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -166,7 +167,14 @@ func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot,
 	outgoing := map[string]git.Commit{}
 	for _, b := range branches {
 		lane := Lane{Branch: b, Remote: b.Remote, RemoteRef: b.RemoteRef}
-		if lane.Remote == "" || lane.Remote == "." {
+		if p := b.PushRemote; p != b.Remote && p != "" && p != "." {
+			// git push sends the branch elsewhere (a fork), under its own
+			// name; a push remote that does not exist leaves no remote.
+			lane.Remote, lane.RemoteRef = "", ""
+			if slices.Contains(remotes, p) {
+				lane.Remote = p
+			}
+		} else if lane.Remote == "" || lane.Remote == "." {
 			lane.Remote, lane.RemoteRef = def, ""
 		}
 		if lane.Remote != "" && lane.RemoteRef == "" {

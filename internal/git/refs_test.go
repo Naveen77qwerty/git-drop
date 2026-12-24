@@ -131,11 +131,16 @@ func TestBranchesAndContainment(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Branch{
-		{Name: "main", Tip: local, TrackingRef: "refs/remotes/origin/main", Remote: "origin", RemoteRef: "refs/heads/main", TrackingID: pushed},
+		{Name: "main", Tip: local, TrackingRef: "refs/remotes/origin/main", Remote: "origin", RemoteRef: "refs/heads/main", TrackingID: pushed, PushRemote: "origin"},
 		{Name: "side", Tip: local},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Branches =\n%+v\nwant\n%+v", got, want)
+	}
+	// remote.pushDefault sends every branch's pushes there, as git push does.
+	r.Git("config", "remote.pushDefault", "origin")
+	if got, err := Branches(bg, NewRunner(), r.Dir); err != nil || got[1].PushRemote != "origin" {
+		t.Errorf("with remote.pushDefault, side pushes to %q (%v), want origin", got[1].PushRemote, err)
 	}
 
 	if ok, err := IsAncestor(bg, NewRunner(), r.Dir, pushed, local); !ok || err != nil {

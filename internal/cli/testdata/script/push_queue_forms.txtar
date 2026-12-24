@@ -39,3 +39,12 @@ stdout 'refs/heads/side$'
 # A forced refspec is refused like --force.
 ! exec gitdrop push origin +main
 stderr 'forces the push, like --force'
+
+# A branch with no commits yet has nothing to push.
+cd $WORK
+exec git init -q empty
+cd empty
+exec git remote add origin $WORK/remote.git
+! exec gitdrop push
+stderr 'main has no commits yet'
+! stderr 'Usage:'

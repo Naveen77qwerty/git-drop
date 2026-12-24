@@ -81,12 +81,15 @@ type Branch struct {
 	Remote      string // upstream remote name; empty without upstream
 	RemoteRef   string // e.g. refs/heads/main on the remote
 	TrackingID  string // commit of TrackingRef; empty if never fetched
+	// PushRemote is the remote git push sends the branch to:
+	// branch.<name>.pushRemote, remote.pushDefault, then the upstream's.
+	PushRemote string
 }
 
 // Branches lists local branches in ref order, with upstream information read
 // locally (nothing contacts a remote).
 func Branches(ctx context.Context, runner *Runner, dir string) ([]Branch, error) {
-	const format = "%(refname:short)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)"
+	const format = "%(refname:short)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)"
 	res, err := runner.Run(ctx, dir, "for-each-ref", "--format="+format, "refs/heads/")
 	if err != nil {
 		return nil, err
@@ -98,10 +101,10 @@ func Branches(ctx context.Context, runner *Runner, dir string) ([]Branch, error)
 	var out []Branch
 	for _, line := range splitLines(res.Stdout) {
 		f := strings.Split(line, "\x00")
-		if len(f) != 5 {
+		if len(f) != 6 {
 			return nil, fmt.Errorf("git for-each-ref: unexpected output %q", line)
 		}
-		b := Branch{Name: f[0], Tip: f[1], TrackingRef: f[2], Remote: f[3], RemoteRef: f[4]}
+		b := Branch{Name: f[0], Tip: f[1], TrackingRef: f[2], Remote: f[3], RemoteRef: f[4], PushRemote: f[5]}
 		b.TrackingID = tracking[b.TrackingRef]
 		out = append(out, b)
 	}

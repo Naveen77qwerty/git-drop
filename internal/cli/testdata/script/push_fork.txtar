@@ -1,0 +1,64 @@
+# A fork workflow: pull from origin, push to a fork (remote.pushDefault or
+# branch.<name>.pushRemote). The queue drains into the remote git push uses,
+# so a commit already on the fork is not pushed again, and new commits on
+# origin do not block a push that fast-forwards the fork.
+
+exec git init -q --bare upstream.git
+exec git init -q --bare fork.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/upstream.git
+exec git push -q -u origin main
+exec git remote add fork $WORK/fork.git
+exec git config remote.pushDefault fork
+exec gitdrop setup
+
+# A due commit goes to the fork once; then the queue is empty.
+edit b.txt b
+exec git add b.txt
+gitat 2026-12-02T09:00:00Z commit -qm b
+exec gitdrop queue
+stdout 'main -> fork/main'
+exec gitdrop push
+stdout 'main: pushed 2 commits to fork/main'
+exec gitdrop push
+stdout 'main: nothing to push'
+exec gitdrop queue
+stdout 'Nothing outgoing'
+
+# Origin moves on (a teammate pushed); the fork push still fast-forwards.
+cd ..
+exec git clone -q upstream.git mate
+cd mate
+edit m.txt m
+exec git add m.txt
+gitat 2026-12-03T09:00:00Z commit -qm mate
+exec git push -q origin main
+cd ../repo
+exec git fetch -q origin
+edit c.txt c
+exec git add c.txt
+gitat 2026-12-04T09:00:00Z commit -qm c
+exec gitdrop push
+stdout 'main: pushed 1 commit to fork/main'
+exec git -C $WORK/fork.git log --format=%s main
+stdout '^c$'
+
+# branch.<name>.pushRemote wins over remote.pushDefault, as in git push.
+exec git config remote.pushDefault origin
+exec git config branch.main.pushRemote fork
+exec gitdrop commit --allow-empty -qm d
+exec gitdrop push
+stdout 'main: pushed 1 commit to fork/main'
+exec gitdrop push
+stdout 'main: nothing to push'
+
+# A push remote that does not exist is reported, not guessed at.
+exec git config branch.main.pushRemote nosuch
+! exec gitdrop push
+stderr 'main pushes to remote "nosuch", which does not exist'
+! exec gitdrop push --all
+stderr 'main pushes to remote "nosuch", which does not exist'

@@ -66,7 +66,7 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 | shallow clone | `gitdrop commit` refuses until `git fetch --unshallow`, because the count would be incomplete. |
 | detached HEAD | `gitdrop commit` refuses: the commit would be on no branch's queue. `gitdrop git commit` is plain Git. |
 | tags, `--tags`, `--delete`, refspecs | `gitdrop push` runs them as `git push`; the hook refuses any that would send a future commit. Without the hook, or with `--no-verify`, gitdrop refuses them. |
-| `remote.pushDefault`, `branch.<name>.pushRemote`, `remote.<name>.push` | Followed, as by `git push`: a fork workflow pushes to the fork. |
+| `remote.pushDefault`, `branch.<name>.pushRemote`, `remote.<name>.push` | Followed, as by `git push`: a fork workflow pushes to the fork, and the queue measures against the fork. |
 | `gitdrop -C <path> <command>` | Works. Other global options (`-c`, `--git-dir`) are refused before gitdrop's own commands. |
 | `gitdrop push --force`, `gitdrop push origin +main` | Refused. Use `--force-with-lease`. |
 | a branch whose upstream has another name (`git switch -c feature origin/main`) | `push` refuses, like Git's default, so feature work never lands on `main`; the catch-up timer refuses too. `git branch --unset-upstream feature`, then `gitdrop push -u`, pushes it as `origin/feature`. |

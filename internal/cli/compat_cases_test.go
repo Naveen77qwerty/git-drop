@@ -176,6 +176,8 @@ git switch -q "$MAIN"; step push origin "$FEAT"`},
 	{name: "push-follow-tags", remote: true, script: `ac b.txt 1 b; git tag -a "$TAG" -m release; step push --follow-tags`},
 	{name: "push-push-default", remote: true, script: `git remote add fork "$REMOTE"; git config remote.pushDefault fork; ac b.txt 1 b; step push`},
 	{name: "push-branch-push-remote", remote: true, script: `git remote add fork "$REMOTE"; git config "branch.$MAIN.pushRemote" fork; ac b.txt 1 b; step push`},
+	{name: "push-fork-upstream-moved", remote: true, script: `git init -q --bare "$ROOT/fork.git"; git remote add fork "$ROOT/fork.git"; git config remote.pushDefault fork
+ac b.txt 1 b; step push; mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; git fetch -q origin; ac c.txt 1 c; step push; step push`},
 	{name: "push-remote-push-refspec", remote: true, script: `git config remote.origin.push "refs/heads/$MAIN:refs/heads/$FEAT"; ac b.txt 1 b; step push; look ls-remote --heads origin "$FEAT"`},
 	{name: "plain-push-through-hook", remote: true, script: `ac b.txt 1 b; look push -q origin "$MAIN"`},
 

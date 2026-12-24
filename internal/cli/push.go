@@ -182,7 +182,10 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		if s.repo.Branch == "" {
 			return WithHint(UnsupportedError("HEAD is detached, so there is no branch to push"), "name one: gitdrop push <remote> <branch>")
 		}
-		l, _ := snap.Lane(s.repo.Branch)
+		l, ok := snap.Lane(s.repo.Branch)
+		if !ok {
+			return UnsupportedError(fmt.Sprintf("%s has no commits yet, so there is nothing to push", s.repo.Branch))
+		}
 		lanes = append(lanes, l)
 	default:
 		for _, name := range args[1:] {
@@ -201,9 +204,7 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		// refspecs (Gerrit's HEAD:refs/for/main, say); git push follows them.
 		r := remote
 		if r == "" {
-			if r, err = s.pushRemote(lanes[0]); err != nil {
-				return err
-			}
+			r = lanes[0].Remote
 		}
 		if _, ok, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, "remote."+r+".push"); err != nil {
 			return GitError("cannot read remote."+r+".push", err)
@@ -280,14 +281,14 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 	out := s.opts.Out
 	dest := l.RemoteRef
 	if remote == "" {
-		r, err := s.pushRemote(l)
-		if err != nil {
-			return 1, err
-		}
-		remote = r
+		remote = l.Remote
 	}
 	if remote != l.Remote || dest == "" {
 		dest = "refs/heads/" + l.Branch.Name
+	}
+	if p := l.Branch.PushRemote; remote == "" && p != "" && p != "." {
+		return 1, WithHint(UsageError(fmt.Sprintf("%s pushes to remote %q, which does not exist", l.Branch.Name, p)),
+			fmt.Sprintf("check branch.%s.pushRemote and remote.pushDefault; `git remote` lists the remotes", l.Branch.Name))
 	}
 	if remote == "" {
 		return 1, WithHint(UsageError(fmt.Sprintf("branch %s has no remote to push to", l.Branch.Name)),
@@ -344,21 +345,6 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 	}
 	fmt.Fprintln(out, msg)
 	return 0, nil
-}
-
-// pushRemote returns the remote git push uses for l when none is named:
-// branch.<name>.pushRemote, then remote.pushDefault, then l's own remote.
-func (s *session) pushRemote(l queue.Lane) (string, error) {
-	for _, key := range []string{"branch." + l.Branch.Name + ".pushRemote", "remote.pushDefault"} {
-		v, ok, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, key)
-		if err != nil {
-			return "", GitError("cannot read "+key, err)
-		}
-		if ok && v != "" {
-			return v, nil
-		}
-	}
-	return l.Remote, nil
 }
 
 // pushAllDue pushes every lane of every registered repository.
