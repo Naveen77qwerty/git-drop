@@ -68,6 +68,8 @@ type Commit struct {
 	// (pathspecs, -i, -o, -p, --interactive, --pathspec-from-file), so only
 	// Git can tell whether there is anything to commit.
 	Selects bool
+
+	null bool // -z/--null, which implies --porcelain
 }
 
 // ParseCommit parses the arguments of `gitdrop commit`.
@@ -75,8 +77,9 @@ func ParseCommit(args []string) (Commit, error) {
 	var c Commit
 	var date, at string
 	// As in Git, the last of --dry-run/--no-dry-run wins, and a status
-	// format (--short, --porcelain, --long; any --no-<format> clears it)
-	// implies a dry run whatever --no-dry-run says.
+	// format (--short, --porcelain, --long; any --no-<format> clears it, but
+	// not -z, which sets --porcelain after all options are read) implies a
+	// dry run whatever --no-dry-run says.
 	var dry, format bool
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -140,7 +143,7 @@ func ParseCommit(args []string) (Commit, error) {
 			c.Selects = true
 		}
 	}
-	c.DryRun = dry || format
+	c.DryRun = dry || format || c.null
 	return c, c.setSchedule(date, at)
 }
 
@@ -171,6 +174,8 @@ func (c *Commit) noteLong(opt string, negated bool) {
 		c.All = !negated
 	case "allow-empty":
 		c.AllowEmpty = !negated
+	case "null":
+		c.null = !negated
 	case "include", "only", "patch", "interactive", "pathspec-from-file":
 		c.Selects = c.Selects || !negated
 	case "help":
@@ -197,6 +202,8 @@ func (c *Commit) shortCluster(args []string, i int) (int, error) {
 			c.Help = true
 		case 'a':
 			c.All = true
+		case 'z':
+			c.null = true
 		case 'i', 'o', 'p':
 			c.Selects = true
 		}

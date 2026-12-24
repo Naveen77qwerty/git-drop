@@ -75,6 +75,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **`gitdrop merge -` and a bare `gitdrop merge` could date the merge before its other side.** That side now sets the floor too.
 - **`doctor` said `ok` for an old pre-push hook** that the timer could not run (it finds gitdrop on PATH only). It now says to run `gitdrop setup`.
 - **`gitdrop rebase -m main` could date every replayed commit now.** `-m` was read as taking a value, so gitdrop took the rebase for a no-op and left out `--committer-date-is-author-date`. Only options known to change nothing can make a rebase a no-op now.
+- **`commit -z` was taken for a commit.** Git reads `-z` as `--porcelain`, a dry run; so does gitdrop now. A fuzz test now runs random `commit` command lines through gitdrop's parser and through Git and fails when they disagree.
 
 ### Known limits
 

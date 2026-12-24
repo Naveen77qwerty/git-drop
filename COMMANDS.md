@@ -168,7 +168,7 @@ echo "Message from a script" | gitdrop commit -F -
 | Concluding a revert after a conflict, or after `revert -n` | Works; the commit takes a slot like any other. |
 | `-S` signing | The signature covers the final dates. Signing happens now, even for a commit scheduled for next week. |
 | A `.mailmap` maps your own address to another | Your commits still count: your address is mapped the same way before the comparison. |
-| `--dry-run --no-dry-run`, `--short --no-short` | As in Git, the last one wins and the commit is made, scheduled as usual. A status format (`--short`, `--porcelain`, `--long`) still means a dry run after `--no-dry-run`. |
+| `--dry-run --no-dry-run`, `--short --no-short` | As in Git, the last one wins and the commit is made, scheduled as usual. A status format (`--short`, `--porcelain`, `--long`, or `-z`, which means `--porcelain`) still means a dry run after `--no-dry-run`. |
 
 **When it does not work**
 
@@ -1266,7 +1266,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 71.
+[plan.md](plan.md) lists them as decisions 43 to 72.
 
 **Run it yourself**
 
