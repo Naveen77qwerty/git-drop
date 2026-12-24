@@ -1,7 +1,6 @@
 package git
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,46 +36,6 @@ type Repository struct {
 	CherryPicking bool
 	Reverting     bool
 	Sequencer     bool // a multi-commit cherry-pick or revert is queued
-	UnmergedIndex bool
-
-	Staged   bool // changes in the index
-	Unstaged bool // tracked files modified in the working tree
-}
-
-// UnsupportedError lists why a repository is outside what gitdrop supports.
-type UnsupportedError struct{ Reasons []string }
-
-func (e *UnsupportedError) Error() string {
-	return "unsupported repository state: " + strings.Join(e.Reasons, "; ")
-}
-
-// CheckSupported returns an *UnsupportedError naming every unsupported
-// condition (each with a safe next step), or nil for a supported repository:
-// a non-bare, non-shallow, non-linked working tree on a named branch with at
-// least one commit and no merge, rebase, cherry-pick or revert in progress.
-// A dirty working tree is supported: staged changes are what gets committed.
-func (r Repository) CheckSupported() error {
-	var reasons []string
-	add := func(cond bool, reason string) {
-		if cond {
-			reasons = append(reasons, reason)
-		}
-	}
-	add(r.Bare, "bare repository has no working tree to commit from; use a normal clone")
-	add(r.Shallow, "shallow clone cannot be reasoned about safely; run `git fetch --unshallow` first")
-	add(r.LinkedWorktree, "linked worktree is not supported yet; use the main working tree")
-	add(r.Detached, "HEAD is detached; check out a branch first")
-	add(r.Empty, "branch has no commits yet; make the first commit with plain git (not supported yet)")
-	add(r.Merging, "a merge is in progress; finish or abort it first")
-	add(r.Rebasing, "a rebase or am session is in progress; finish or abort it first")
-	add(r.CherryPicking, "a cherry-pick is in progress; finish or abort it first")
-	add(r.Reverting, "a revert is in progress; finish or abort it first")
-	add(r.Sequencer && !r.CherryPicking && !r.Reverting, "a multi-commit cherry-pick or revert is in progress; finish or abort it first")
-	add(r.UnmergedIndex, "the index has unresolved conflicts; resolve them first")
-	if len(reasons) == 0 {
-		return nil
-	}
-	return &UnsupportedError{Reasons: reasons}
 }
 
 // Discover inspects the repository containing cwd. It only reads: it never
@@ -129,9 +88,6 @@ func Discover(ctx context.Context, runner *Runner, cwd string) (Repository, erro
 	if err := readHead(ctx, runner, cwd, &repo); err != nil {
 		return Repository{}, err
 	}
-	if err := readIndexState(ctx, runner, cwd, &repo); err != nil {
-		return Repository{}, err
-	}
 	return repo, nil
 }
 
@@ -156,49 +112,6 @@ func readHead(ctx context.Context, runner *Runner, cwd string, repo *Repository)
 		return err
 	}
 	return nil
-}
-
-func readIndexState(ctx context.Context, runner *Runner, cwd string, repo *Repository) error {
-	unmerged, err := runner.Run(ctx, cwd, "ls-files", "--unmerged", "-z")
-	if err != nil {
-		return err
-	}
-	repo.UnmergedIndex = len(bytes.TrimSpace(unmerged.Stdout)) > 0
-
-	// --no-optional-locks stops status from opportunistically rewriting the
-	// index, keeping detection read-only.
-	status, err := runner.Run(ctx, cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no")
-	if err != nil {
-		return err
-	}
-	parseStatus(status.Stdout, repo)
-	return nil
-}
-
-// parseStatus reads "XY path\0" records; renames and copies add a second
-// "origin\0" field that must be skipped, not read as a record.
-func parseStatus(out []byte, repo *Repository) {
-	fields := bytes.Split(out, []byte{0})
-	for i := 0; i < len(fields); i++ {
-		f := fields[i]
-		if len(f) < 3 {
-			continue
-		}
-		x, y := f[0], f[1]
-		switch {
-		case x == '?' && y == '?', x == '!' && y == '!':
-			continue
-		}
-		if x != ' ' {
-			repo.Staged = true
-		}
-		if y != ' ' {
-			repo.Unstaged = true
-		}
-		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
-			i++
-		}
-	}
 }
 
 func exitCode(err error) int {

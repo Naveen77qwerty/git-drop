@@ -21,18 +21,6 @@ func discover(t *testing.T, dir string) Repository {
 	return repo
 }
 
-func wantUnsupported(t *testing.T, repo Repository, substr string) {
-	t.Helper()
-	err := repo.CheckSupported()
-	var ue *UnsupportedError
-	if !errors.As(err, &ue) {
-		t.Fatalf("CheckSupported = %v, want *UnsupportedError containing %q", err, substr)
-	}
-	if !strings.Contains(err.Error(), substr) {
-		t.Errorf("reason %q should mention %q", err.Error(), substr)
-	}
-}
-
 // conflict leaves two branches that edit the same line differently and
 // returns the commit on "other".
 func conflict(r *testing.T, repo *testutil.Repo) (otherCommit string) {
@@ -62,12 +50,8 @@ func TestNormalRepository(t *testing.T) {
 	if repo.HooksPath != filepath.Join(r.Dir, ".git", "hooks") {
 		t.Errorf("HooksPath = %q", repo.HooksPath)
 	}
-	if repo.Merging || repo.Rebasing || repo.CherryPicking || repo.Reverting || repo.Sequencer ||
-		repo.UnmergedIndex || repo.Staged || repo.Unstaged {
+	if repo.Merging || repo.Rebasing || repo.CherryPicking || repo.Reverting || repo.Sequencer {
 		t.Errorf("a clean repo has no state flags: %+v", repo)
-	}
-	if err := repo.CheckSupported(); err != nil {
-		t.Errorf("CheckSupported = %v", err)
 	}
 }
 
@@ -135,7 +119,6 @@ func TestBareRepository(t *testing.T) {
 	if !repo.Bare || repo.Root != "" {
 		t.Errorf("repo = %+v", repo)
 	}
-	wantUnsupported(t, repo, "bare")
 }
 
 func TestEmptyRepository(t *testing.T) {
@@ -144,7 +127,6 @@ func TestEmptyRepository(t *testing.T) {
 	if !repo.Empty || repo.HeadID != "" || repo.Branch != "main" || repo.Detached {
 		t.Errorf("repo = %+v", repo)
 	}
-	wantUnsupported(t, repo, "no commits")
 }
 
 func TestDetachedHead(t *testing.T) {
@@ -155,7 +137,6 @@ func TestDetachedHead(t *testing.T) {
 	if !repo.Detached || repo.Branch != "" || repo.HeadID != head {
 		t.Errorf("repo = %+v", repo)
 	}
-	wantUnsupported(t, repo, "detached")
 }
 
 func TestShallowClone(t *testing.T) {
@@ -168,7 +149,6 @@ func TestShallowClone(t *testing.T) {
 	if !repo.Shallow {
 		t.Errorf("repo = %+v", repo)
 	}
-	wantUnsupported(t, repo, "shallow")
 }
 
 func TestLinkedWorktree(t *testing.T) {
@@ -185,7 +165,6 @@ func TestLinkedWorktree(t *testing.T) {
 	if repo.CommonDir != filepath.Join(r.Dir, ".git") || repo.GitDir == repo.CommonDir {
 		t.Errorf("GitDir/CommonDir = %q / %q", repo.GitDir, repo.CommonDir)
 	}
-	wantUnsupported(t, repo, "worktree")
 	// The main worktree of the same repository is still a plain repository.
 	if main := discover(t, r.Dir); main.LinkedWorktree {
 		t.Errorf("main worktree misdetected: %+v", main)
@@ -220,10 +199,9 @@ func TestMergeInProgress(t *testing.T) {
 	conflict(t, r)
 	r.GitFails("merge", "other")
 	repo := discover(t, r.Dir)
-	if !repo.Merging || !repo.UnmergedIndex {
+	if !repo.Merging {
 		t.Errorf("repo = %+v", repo)
 	}
-	wantUnsupported(t, repo, "merge")
 }
 
 func TestRebaseInProgress(t *testing.T) {
@@ -231,10 +209,9 @@ func TestRebaseInProgress(t *testing.T) {
 	conflict(t, r)
 	r.GitFails("rebase", "other")
 	repo := discover(t, r.Dir)
-	if !repo.Rebasing || !repo.UnmergedIndex {
+	if !repo.Rebasing {
 		t.Errorf("repo = %+v", repo)
 	}
-	wantUnsupported(t, repo, "rebase")
 }
 
 func TestCherryPickInProgress(t *testing.T) {
@@ -242,10 +219,9 @@ func TestCherryPickInProgress(t *testing.T) {
 	other := conflict(t, r)
 	r.GitFails("cherry-pick", other)
 	repo := discover(t, r.Dir)
-	if !repo.CherryPicking || !repo.UnmergedIndex {
+	if !repo.CherryPicking {
 		t.Errorf("repo = %+v", repo)
 	}
-	wantUnsupported(t, repo, "cherry-pick")
 }
 
 func TestRevertInProgress(t *testing.T) {
@@ -255,47 +231,8 @@ func TestRevertInProgress(t *testing.T) {
 	r.CommitFile("f.txt", "3\n", "three")
 	r.GitFails("revert", target)
 	repo := discover(t, r.Dir)
-	if !repo.Reverting || !repo.UnmergedIndex {
+	if !repo.Reverting {
 		t.Errorf("repo = %+v", repo)
-	}
-	wantUnsupported(t, repo, "revert")
-}
-
-func TestWorkingTreeFlags(t *testing.T) {
-	r := testutil.NewRepo(t)
-	r.CommitFile("tracked.txt", "v1\n", "first")
-	r.CommitFile("renamed-from.txt", "x\n", "second")
-
-	if repo := discover(t, r.Dir); repo.Staged || repo.Unstaged {
-		t.Fatalf("clean repo flagged: %+v", repo)
-	}
-
-	// Untracked files are not scanned (status -uno keeps discovery fast on
-	// large trees), so they flag nothing.
-	r.Write("untracked.txt", "u\n")
-	if repo := discover(t, r.Dir); repo.Staged || repo.Unstaged {
-		t.Errorf("untracked only: %+v", repo)
-	}
-	os.Remove(filepath.Join(r.Dir, "untracked.txt"))
-
-	r.Write("tracked.txt", "v2\n")
-	if repo := discover(t, r.Dir); !repo.Unstaged || repo.Staged {
-		t.Errorf("unstaged only: %+v", repo)
-	}
-
-	r.Git("add", "tracked.txt")
-	if repo := discover(t, r.Dir); !repo.Staged || repo.Unstaged {
-		t.Errorf("staged only: %+v", repo)
-	}
-
-	// A staged rename carries a second path in the porcelain stream; it must
-	// not be read as a record of its own.
-	r.Git("mv", "renamed-from.txt", "renamed-to.txt")
-	if repo := discover(t, r.Dir); !repo.Staged || repo.Unstaged {
-		t.Errorf("after staged rename: %+v", repo)
-	}
-	if err := discover(t, r.Dir).CheckSupported(); err != nil {
-		t.Errorf("a dirty tree is supported (it is what gets committed): %v", err)
 	}
 }
 
