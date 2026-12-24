@@ -1,0 +1,40 @@
+# --force-with-lease lets a push overwrite the remote branch, which is what
+# a branch that no longer contains it needs (after an amend or a rebase). A
+# branch that still contains the remote branch, here after merging a
+# teammate's commit, pushes as usual: nothing is overwritten, and a commit
+# that waits keeps everything above it home. Before, the lease view sent
+# the newest due commit below the merge and dropped the teammate's commit
+# from the remote until the merge came due.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+exec git clone -q $WORK/remote.git $WORK/mate
+cd $WORK/mate
+edit m.txt mate
+exec git add m.txt
+gitat 2026-12-10T09:00:00Z commit -qm teammate
+exec git push -q origin main
+cd $WORK/repo
+
+edit l.txt l
+exec git add l.txt
+gitat 2026-12-20T09:00:00Z commit -qm due-local
+edit w.txt w
+exec git add w.txt
+exec gitdrop commit --date 2026-12-30 -qm waits
+exec git fetch -q origin
+exec gitdrop merge -q --no-edit origin/main
+
+exec gitdrop push
+stdout '^main: nothing ready yet; 3 commits wait'
+exec gitdrop push --force-with-lease
+stdout '^main: nothing ready yet; 3 commits wait'
+exec git --git-dir=$WORK/remote.git log --format=%s -1 main
+stdout '^teammate$'

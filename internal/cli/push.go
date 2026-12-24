@@ -363,7 +363,11 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 		return 1, WithHint(UsageError(fmt.Sprintf("branch %s has no remote to push to", l.Branch.Name)),
 			"add one with `git remote add origin <url>`")
 	}
-	if f.lease != "" || !own {
+	// A lease lets the push overwrite the remote branch, which only a lane
+	// that no longer contains it needs (after an amend or a rebase). One
+	// that does contain it pushes as usual: the date-only view would send
+	// a due commit below a waiting merge and drop the remote's commits.
+	if (f.lease != "" && l.Diverged()) || !own {
 		l = l.Overwriting()
 	}
 	waiting := l.Waiting()
