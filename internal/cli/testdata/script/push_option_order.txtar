@@ -1,0 +1,30 @@
+# Git reads push options in order, so a later option overrides an earlier
+# negation: `--no-push-option -o ci.skip` sends ci.skip, and
+# `--no-follow-tags --follow-tags` follows tags. gitdrop passes them in the
+# order given. Before, its own -o and --follow-tags went ahead of the
+# pass-through negations, which then cancelled them.
+
+exec git init -q --bare remote.git
+exec git --git-dir=remote.git config receive.advertisePushOptions true
+cp pre-receive remote.git/hooks/pre-receive
+chmod 0755 remote.git/hooks/pre-receive
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git config push.pushOption from-config
+
+edit a.txt one
+gitat 2026-12-20T09:00:00Z commit -qam one
+exec git tag -a v1 -m v1
+exec gitdrop push --no-push-option -o ci.skip --no-follow-tags --follow-tags
+stderr 'remote: options: 1 ci.skip *$'
+exec git --git-dir=$WORK/remote.git tag
+stdout '^v1$'
+
+-- pre-receive --
+#!/bin/sh
+echo "options: ${GIT_PUSH_OPTION_COUNT:-0} ${GIT_PUSH_OPTION_0:-}" >&2

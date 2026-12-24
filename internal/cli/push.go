@@ -27,11 +27,11 @@ type pushFlags struct {
 	all, allDue, dryRun, setUpstream, quiet, verbose, noVerify, forceIfIncludes, force bool
 	// Options only git push itself handles: a push with one of them runs
 	// as git push (see pushNative).
-	tags, followTags, del, mirror, prune, atomic bool
-	lease                                        string
-	pushOptions                                  []string
-	// pass holds git push options gitdrop does not act on (--porcelain,
-	// --progress, --thin, -4, ...), passed to git push as given.
+	tags, del, mirror, prune, atomic bool
+	lease                            string
+	// pass holds git push options gitdrop does not act on (-o, --follow-tags,
+	// --porcelain, --progress, --thin, -4, ...), passed to git push as given
+	// and in the order given, so a later one overrides an earlier negation.
 	pass []string
 	// onDiverge is what to do when the remote branch has commits the local
 	// one does not; empty asks at a terminal and refuses elsewhere.
@@ -55,7 +55,6 @@ func (f pushFlags) gitArgs() []string {
 	add(f.noVerify, "--no-verify")
 	add(f.forceIfIncludes, "--force-if-includes")
 	add(f.tags, "--tags")
-	add(f.followTags, "--follow-tags")
 	add(f.del, "--delete")
 	add(f.mirror, "--mirror")
 	add(f.prune, "--prune")
@@ -66,9 +65,6 @@ func (f pushFlags) gitArgs() []string {
 		args = append(args, "--force-with-lease")
 	default:
 		args = append(args, "--force-with-lease="+f.lease)
-	}
-	for _, o := range f.pushOptions {
-		args = append(args, "--push-option="+o)
 	}
 	return append(args, f.pass...)
 }
@@ -90,7 +86,9 @@ func (p passFlag) Type() string {
 }
 func (p passFlag) Set(v string) error {
 	opt := "--" + p.name
-	if p.value && v != "" {
+	// An empty value stays attached (--exec=), or Git would take the next
+	// argument for it; only --signed's value is optional.
+	if p.value && (v != "" || p.name != "signed") {
 		opt += "=" + v
 	}
 	*p.to = append(*p.to, opt)
@@ -176,12 +174,12 @@ not installed.`,
 	fl.BoolVar(&f.forceIfIncludes, "force-if-includes", false, "pass --force-if-includes to git push")
 	fl.StringVar(&f.lease, "force-with-lease", "", "pass --force-with-lease[=<ref>[:<expect>]] to git push")
 	fl.Lookup("force-with-lease").NoOptDefVal = leaseBare
-	fl.StringArrayVarP(&f.pushOptions, "push-option", "o", nil, "pass a push option to the remote")
+	fl.VarP(passFlag{to: &f.pass, name: "push-option", value: true}, "push-option", "o", "pass a push option to the remote")
 	fl.BoolVar(&rebase, "rebase", false, "if the remote has commits yours lacks, put yours on top (keeping their times)")
 	fl.BoolVar(&merge, "merge", false, "if the remote has commits yours lacks, merge them in")
 	fl.BoolVar(&keepRemote, "keep-remote", false, "if the remote has commits yours lacks, take the remote's (yours are saved)")
 	fl.BoolVar(&f.tags, "tags", false, "push every tag (runs as git push, checked by the pre-push guard)")
-	fl.BoolVar(&f.followTags, "follow-tags", false, "also push annotated tags on the due commits pushed")
+	fl.VarPF(passFlag{to: &f.pass, name: "follow-tags"}, "follow-tags", "", "also push annotated tags on the due commits pushed").NoOptDefVal = "true"
 	fl.BoolVarP(&f.del, "delete", "d", false, "delete the named refs on the remote (runs as git push)")
 	fl.BoolVar(&f.mirror, "mirror", false, "make the remote's refs match this repository's (runs as git push)")
 	fl.BoolVar(&f.prune, "prune", false, "delete remote branches that have no local counterpart (runs as git push)")

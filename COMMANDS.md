@@ -737,6 +737,7 @@ earliest time one is due. `git push --no-verify` skips it.
 [push_fifo.txtar](internal/cli/testdata/script/push_fifo.txtar),
 [push_fork.txtar](internal/cli/testdata/script/push_fork.txtar),
 [push_options.txtar](internal/cli/testdata/script/push_options.txtar),
+[push_option_order.txtar](internal/cli/testdata/script/push_option_order.txtar),
 [push_lease_contained.txtar](internal/cli/testdata/script/push_lease_contained.txtar),
 [push_tip_on_remote.txtar](internal/cli/testdata/script/push_tip_on_remote.txtar),
 [push_passthrough.txtar](internal/cli/testdata/script/push_passthrough.txtar),
@@ -1260,7 +1261,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 67.
+[plan.md](plan.md) lists them as decisions 43 to 68.
 
 **Run it yourself**
 
