@@ -33,7 +33,8 @@ exec gitdrop push --all-due
 stdout '^== .*/repo$'
 stdout '^main: pushed 1 commit to origin/main$'
 ! stdout 'wt'
-! stdout 'copy'
+# The copy has its own ID now, so it is a repository of its own.
+stdout '^== .*/copy$'
 
 # A real move is still recorded.
 exec mv repo moved

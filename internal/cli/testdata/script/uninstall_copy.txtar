@@ -1,6 +1,7 @@
-# A cp -r copy shares the original's gitdrop.id. uninstall in the copy took
-# the original's registry entry with it, so the timer stopped pushing the
-# original, and --purge deleted the original's queue. It is refused now.
+# A cp -r copy carries the original's gitdrop.id. Sharing it, uninstall in
+# the copy took the original's registry entry with it, so the timer stopped
+# pushing the original, and --purge deleted the original's queue. The copy
+# gets its own ID the first time gitdrop runs there, so both now stay apart.
 
 exec git init -q repo
 cd repo
@@ -14,9 +15,8 @@ exec gitdrop commit --date 2026-12-23 -qam two
 cd $WORK
 exec cp -r repo copy
 cd copy
-! exec gitdrop uninstall --purge --yes
-stderr 'a copy of .*repo'
-stderr 'git config --unset gitdrop.id'
+exec gitdrop uninstall --purge --yes
+stdout 'Unregistered .*copy'
 
 cd $WORK
 exec gitdrop push --all-due

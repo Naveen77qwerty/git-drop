@@ -1,0 +1,38 @@
+# A cp -r copy carries the original's gitdrop.id. Sharing it, a command in
+# the copy reconciled the original's queue with the copy's commits: an entry
+# whose commit the copy lacks was dropped, and the original re-adopted the
+# commit as made outside gitdrop (a forced commit would start to count). A
+# copy now gets its own ID the first time gitdrop runs there.
+
+exec git init -q --bare origin.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin ../origin.git
+exec git push -q -u origin main
+exec gitdrop limit 1
+edit a.txt one
+exec gitdrop commit -qam one
+cd $WORK
+exec cp -r repo copy
+cd repo
+edit a.txt two
+exec gitdrop commit --date 2026-12-24 -qam two
+
+cd ../copy
+exec gitdrop queue
+cd ../repo
+exec gitdrop queue
+stdout '#2 .* waiting +commit +two'
+! stdout 'adopted'
+
+# Both are registered now, each under its own ID; uninstall in the copy
+# leaves the original registered.
+cd ../copy
+exec gitdrop uninstall
+cd $WORK
+exec gitdrop push --all-due
+stdout '== .*/repo$'
+! stdout '== .*/copy$'

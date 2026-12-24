@@ -1058,11 +1058,9 @@ question). Commits are never touched: scheduled commits keep their dates.
 **Edge cases.** If gitdrop's hook was edited since gitdrop wrote it,
 uninstall leaves it in place and says so (`Left pre-push hook ... alone: it
 was changed since gitdrop wrote it`); `--force-hooks` removes it anyway. A
-hook gitdrop did not write is never touched. In a `cp -r` copy of a
-registered repository, uninstall is refused: the copy shares the original's
-id, so it would unregister the original and, with `--purge`, delete its
-queue. Run it in the original, or give the copy its own id first with
-`git config --unset gitdrop.id`.
+hook gitdrop did not write is never touched. A `cp -r` copy is a repository
+of its own (it gets its own ID the first time gitdrop runs there), so
+uninstall in it leaves the original registered and its queue alone.
 
 **When it does not work**
 
@@ -1273,7 +1271,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 74.
+[plan.md](plan.md) lists them as decisions 43 to 75.
 
 **Run it yourself**
 

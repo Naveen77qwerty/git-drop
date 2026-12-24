@@ -86,7 +86,27 @@ func (s *session) register() error {
 		if err != nil {
 			return GitError("cannot read the repository configuration", err)
 		}
-		if !ok || !state.ValidRepoID(id) {
+		ok = ok && state.ValidRepoID(id)
+		reg, err := st.LoadRegistry()
+		if err != nil {
+			return err
+		}
+		i := -1
+		if ok {
+			i = reg.Find(id)
+		}
+		if i >= 0 && reg.Repositories[i].Root != s.repo.Root && notThere(s.opts, reg.Repositories[i]) == "" {
+			// The old root still holds this repository. A linked worktree
+			// shares its Git directory: the same repository, whose entry
+			// stays where the timer finds it. A copy (cp -r) has its own:
+			// sharing the ID would mix the two queues, so it gets its own.
+			if other, err := git.Discover(s.ctx, s.opts.Git, reg.Repositories[i].Root); err != nil || other.CommonDir == s.repo.CommonDir {
+				s.id = id
+				return nil
+			}
+			ok, i = false, -1
+		}
+		if !ok {
 			buf := make([]byte, 16)
 			if _, err := rand.Read(buf); err != nil {
 				return StateError("cannot create a repository id", err)
@@ -97,21 +117,11 @@ func (s *session) register() error {
 			}
 		}
 		s.id = id
-		reg, err := st.LoadRegistry()
-		if err != nil {
-			return err
-		}
-		i := reg.Find(id)
 		switch {
 		case i < 0:
 			reg.Repositories = append(reg.Repositories, state.Repository{
 				ID: id, Root: s.repo.Root, RegisteredAt: s.now, ToolVersion: s.opts.Version,
 			})
-		case reg.Repositories[i].Root != s.repo.Root && notThere(s.opts, reg.Repositories[i]) == "":
-			// The old root still holds this repository: this is a linked
-			// worktree or a copy of it, not a move. The entry stays where
-			// the timer finds the repository itself.
-			return nil
 		case reg.Repositories[i].Root != s.repo.Root:
 			reg.Repositories[i].Root = s.repo.Root // the directory moved
 		default:
