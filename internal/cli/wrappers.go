@@ -266,7 +266,7 @@ func revertOrder(s *session, revs []string) ([]string, error) {
 	}
 	ids := strings.Fields(string(res.Stdout))
 	if len(ids) == 0 {
-		return nil, UsageError("there is nothing to revert in " + strings.Join(revs, " "))
+		return nil, UnsupportedError("there is nothing to revert in " + strings.Join(revs, " "))
 	}
 	return ids, nil
 }

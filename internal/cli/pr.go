@@ -63,7 +63,7 @@ func loadPR(s *session, n int) (state.PR, error) {
 		}
 		i := p.Find(n)
 		if i < 0 {
-			return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+			return UnsupportedError(fmt.Sprintf("there is no pull request #%d", n))
 		}
 		pr = p.PRs[i]
 		return nil
@@ -99,30 +99,30 @@ func newPRCreate(opts Options) *cobra.Command {
 			}
 			if head == "" {
 				if head = s.repo.Branch; head == "" {
-					return UsageError("HEAD is detached; name the branch to propose with --head")
+					return UnsupportedError("HEAD is detached; name the branch to propose with --head")
 				}
 			}
 			if base == "" {
 				remotes, _ := git.Remotes(s.ctx, s.opts.Git, s.repo.Root)
 				base = git.DefaultBranch(s.ctx, s.opts.Git, s.repo.Root, queue.DefaultRemote(remotes), "")
 				if base == "" || base == head {
-					return UsageError("cannot tell which branch to merge into; name it with --base")
+					return UnsupportedError("cannot tell which branch to merge into; name it with --base")
 				}
 			}
 			for _, b := range []string{head, base} {
 				if !git.BranchExists(s.ctx, s.opts.Git, s.repo.Root, b) {
-					return UsageError(fmt.Sprintf("no local branch %q", b))
+					return UnsupportedError(fmt.Sprintf("no local branch %q", b))
 				}
 			}
 			if head == base {
-				return UsageError("a pull request needs two different branches")
+				return UnsupportedError("a pull request needs two different branches")
 			}
 			ahead, _, err := aheadBehind(s, base, head)
 			if err != nil {
 				return GitError("cannot compare the branches", err)
 			}
 			if ahead == 0 {
-				return UsageError(fmt.Sprintf("%s has no commits that %s does not already have", head, base))
+				return UnsupportedError(fmt.Sprintf("%s has no commits that %s does not already have", head, base))
 			}
 			if title == "" {
 				title = head
@@ -398,7 +398,7 @@ func newPRComment(opts Options) *cobra.Command {
 			err = updatePRs(s, func(p *state.PRs) error {
 				i := p.Find(n)
 				if i < 0 {
-					return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+					return UnsupportedError(fmt.Sprintf("there is no pull request #%d", n))
 				}
 				p.PRs[i].Comments = append(p.PRs[i].Comments, state.Comment{Author: email, At: s.now, Body: body})
 				p.PRs[i].UpdatedAt = s.now
@@ -434,16 +434,16 @@ func newPREdit(opts Options) *cobra.Command {
 				return err
 			}
 			if base != "" && !git.BranchExists(s.ctx, s.opts.Git, s.repo.Root, base) {
-				return UsageError(fmt.Sprintf("no local branch %q", base))
+				return UnsupportedError(fmt.Sprintf("no local branch %q", base))
 			}
 			err = updatePRs(s, func(p *state.PRs) error {
 				i := p.Find(n)
 				if i < 0 {
-					return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+					return UnsupportedError(fmt.Sprintf("there is no pull request #%d", n))
 				}
 				pr := &p.PRs[i]
 				if pr.State != state.PROpen {
-					return UsageError(fmt.Sprintf("pull request #%d is %s", n, pr.State))
+					return UnsupportedError(fmt.Sprintf("pull request #%d is %s", n, pr.State))
 				}
 				if title != "" {
 					pr.Title = title
@@ -453,7 +453,7 @@ func newPREdit(opts Options) *cobra.Command {
 				}
 				if base != "" {
 					if base == pr.Head {
-						return UsageError("the base cannot be the pull request's own branch")
+						return UnsupportedError("the base cannot be the pull request's own branch")
 					}
 					pr.Base = base
 				}
@@ -494,19 +494,19 @@ func newPRState(opts Options, verb string) *cobra.Command {
 			err = updatePRs(s, func(p *state.PRs) error {
 				i := p.Find(n)
 				if i < 0 {
-					return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+					return UnsupportedError(fmt.Sprintf("there is no pull request #%d", n))
 				}
 				pr := &p.PRs[i]
 				switch {
 				case verb == "close" && pr.State != state.PROpen:
-					return UsageError(fmt.Sprintf("pull request #%d is %s, not open", n, pr.State))
+					return UnsupportedError(fmt.Sprintf("pull request #%d is %s, not open", n, pr.State))
 				case verb == "close":
 					pr.State = state.PRClosed
 					pr.HeadCommit, _ = git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, pr.Head)
 				case pr.State != state.PRClosed:
-					return UsageError(fmt.Sprintf("pull request #%d is %s, not closed", n, pr.State))
+					return UnsupportedError(fmt.Sprintf("pull request #%d is %s, not closed", n, pr.State))
 				case !git.BranchExists(s.ctx, s.opts.Git, s.repo.Root, pr.Head):
-					return UsageError(fmt.Sprintf("branch %s no longer exists", pr.Head))
+					return UnsupportedError(fmt.Sprintf("branch %s no longer exists", pr.Head))
 				default:
 					pr.State = state.PROpen
 				}
@@ -584,15 +584,15 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 		return err
 	}
 	if pr.State != state.PROpen {
-		return UsageError(fmt.Sprintf("pull request #%d is %s", n, pr.State))
+		return UnsupportedError(fmt.Sprintf("pull request #%d is %s", n, pr.State))
 	}
 	baseTip, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+pr.Base)
 	if err != nil {
-		return UsageError(fmt.Sprintf("base branch %s no longer exists", pr.Base))
+		return UnsupportedError(fmt.Sprintf("base branch %s no longer exists", pr.Base))
 	}
 	headTip, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+pr.Head)
 	if err != nil {
-		return UsageError(fmt.Sprintf("branch %s no longer exists", pr.Head))
+		return UnsupportedError(fmt.Sprintf("branch %s no longer exists", pr.Head))
 	}
 
 	// Sync first so commits made earlier keep their own labels.
@@ -641,7 +641,7 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 	err = updatePRs(s, func(p *state.PRs) error {
 		i := p.Find(n)
 		if i < 0 {
-			return UsageError(fmt.Sprintf("there is no pull request #%d", n))
+			return UnsupportedError(fmt.Sprintf("there is no pull request #%d", n))
 		}
 		t := s.now
 		p.PRs[i].State, p.PRs[i].MergedAt, p.PRs[i].MergeMethod = state.PRMerged, &t, method

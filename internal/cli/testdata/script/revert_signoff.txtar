@@ -20,3 +20,8 @@ stderr '#1 queued for 2026-12-22 10:00 UTC \(1 of 1 on 2026-12-22\)'
 stderr '#2 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 1 on 2026-12-23\)'
 exec git log -1 --format=%B
 stdout '^Signed-off-by: Dev <dev@example.com>$'
+
+# A range with nothing in it is a refusal, not a usage error.
+! exec gitdrop revert HEAD..HEAD
+stderr 'there is nothing to revert in HEAD..HEAD'
+! stderr 'Usage:'

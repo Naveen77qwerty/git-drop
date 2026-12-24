@@ -9,11 +9,14 @@ gitat 2026-12-01T09:00:00Z commit -qm base
 
 ! exec gitdrop pr create
 stderr 'cannot tell which branch to merge into'
+! stderr 'Usage:'
 exec git switch -qc empty
 ! exec gitdrop pr create
 stderr 'empty has no commits that main does not already have'
+! stderr 'Usage:'
 ! exec gitdrop pr create --head nope
 stderr 'no local branch "nope"'
+! stderr 'Usage:'
 
 exec git switch -qc feature
 edit f.txt 1
@@ -45,8 +48,10 @@ exec gitdrop pr list --state all
 stdout '^#1 +closed +feature -> main'
 ! exec gitdrop pr merge 1
 stderr 'pull request #1 is closed'
+! stderr 'Usage:'
 ! exec gitdrop pr close 1
 stderr 'pull request #1 is closed, not open'
+! stderr 'Usage:'
 
 exec gitdrop pr reopen 1
 stdout '^Reopened pull request #1$'
@@ -57,7 +62,9 @@ stdout '^feature$'
 
 ! exec gitdrop pr view 9
 stderr 'there is no pull request #9'
+! stderr 'Usage:'
 ! exec gitdrop pr view x
 stderr 'not a pull request number: "x"'
+stderr 'Usage:'
 ! exec gitdrop pr list --state weird
 stderr '--state must be open, merged, closed or all'
