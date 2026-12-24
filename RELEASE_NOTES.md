@@ -2,7 +2,7 @@
 
 ## Unreleased: first prototype
 
-Not tagged yet. This is the state of `main` as of 2026-12-23.
+Not tagged yet. This is the state of `main` as of 2026-12-24.
 
 ### What it does
 
@@ -28,7 +28,7 @@ Not tagged yet. This is the state of `main` as of 2026-12-23.
 
 ### Fixed by the Git compatibility test
 
-A differential test runs 161 scenarios twice, once with `git` and once with `gitdrop`, and compares each step and the final repository. 37 of them also ran against GitHub. It found:
+A differential test runs 194 scenarios twice, once with `git` and once with `gitdrop`, and compares each step and the final repository. 67 of them also ran against GitHub. It found:
 
 - **Tag and refspec pushes failed.** `gitdrop push origin v1`, `--tags`, `--delete` and `main:other` said `no local branch`. They now run as `git push` behind the pre-push guard, and are refused when the guard is missing or `--no-verify` would skip it. Several branch names and `HEAD` stay in the queue; `--follow-tags` sends only tags on the commits that leave; `+<ref>` is refused like `--force`.
 - **Push config was ignored.** `remote.pushDefault` and `branch.<name>.pushRemote` (a fork workflow) sent commits to the upstream instead of the fork; `remote.<name>.push` refspecs were ignored. All three are followed now, and the queue measures a fork-workflow branch against the fork, so a commit already there is not pushed again.
@@ -37,6 +37,37 @@ A differential test runs 161 scenarios twice, once with `git` and once with `git
 - **`rebase --ignore-date` skipped the schedule**, making queued commits due at once. It is refused now, like `commit --reset-author`.
 - **Outside a repository**, every command printed its whole usage text. It now prints one line and exits 1.
 - **`gitdrop -C <path> commit` was refused.** `-C` now works before gitdrop's own commands.
+
+### Fixed by the GitHub pull-request check
+
+Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update branch", a protected branch, stacked pull requests) found:
+
+- **The timer re-created merged branches.** After GitHub deleted a merged branch and `fetch --prune` removed it here, the hourly `push --all-due` pushed the local branch again every hour. Such a branch is now marked `(gone)` in `queue`, and the timer skips it.
+- **`gitdrop push origin feature2` went to the upstream's name**, and `-u` did not move the upstream, so pushing a renamed branch was refused. A named branch now goes to its own name and `-u` makes that the upstream, as in Git.
+- **A rejected push left `origin/HEAD` behind.** gitdrop's follow-up fetch fetched everything, and Git 2.48+ then creates `refs/remotes/origin/HEAD`. It now fetches only the rejected branch.
+- **Editors' push options were unknown.** `--porcelain`, `--progress`, `--thin`, `-4`, `--signed`, `--branches`, `--repo` and the like now go to Git.
+
+### Fixed by the audit
+
+- **The catch-up timer could not push.** The pre-push hook ran `gitdrop` from PATH, and systemd's PATH lacks `~/go/bin`, where `go install` puts it, so every push the timer made failed at the hook. IDEs started from the desktop hit the same. The hook now falls back to gitdrop's full path. Run `gitdrop setup` again in repositories set up before this.
+- **Single-branch clones reported pushes that never happened.** In a clone that fetches only some branches, a pushed branch stayed outgoing and every later push said "pushed" again. Such a push is now refused with the `git remote set-branches --add` fix.
+- **The timer failed every hour because of a local-only repository.** gitdrop registers every repository it is used in; one with no remote made `push --all-due` exit 1 on each run. The timer now skips it.
+- **A duplicate `gitdrop pr create`**, and 19 other `pr` refusals about the state of a pull request or branch (and `revert`'s "nothing to revert"), printed the whole usage text and exited 2. They now print one line and exit 1.
+- **The guard let a held commit out to a URL.** `git push <url> main` skipped every commit already on any remote's tracking refs, so a commit you had backed up elsewhere went out early. A URL is now checked on its own.
+- **The timer pushed whatever sat at a registered path.** A deleted clone failed the timer every hour; a repository now at a moved one's old path was pushed and registered. Both are skipped with one line now. Run from a Git alias in a linked worktree, the timer also took every repository for that one; it no longer does.
+- **`--force-with-lease` could drop a teammate's commit.** On a branch that had merged the remote's new commit behind a commit that waits, the lease push sent an older due commit as a forced update. A lease now overwrites only a branch that no longer contains its remote branch.
+- **A `.mailmap` entry for your own address switched the limit off.** Your commits were compared by their mapped address with your unmapped one, so none counted. Both sides are mapped now.
+- **A commit interrupted after Git wrote it lost its record.** Ctrl-C at the wrong moment canceled the reservation, so a forced commit began to count. The commit is now recorded as reserved.
+- **A reworded fixup pushed a day over its limit.** A `--fixup` or `--squash` commit whose subject was edited into a normal one counted without a slot. It is now recorded as forced.
+- **`commit --dry-run --no-dry-run` made an unscheduled commit.** gitdrop took it for a dry run while Git made the commit. The dry-run options now resolve as in Git.
+- **`commit --amend -C <old>` backdated the commit**, to the reused commit's day, and `--no-date` let a reused date replace the slot. The amended commit now keeps its own date, and `--no-date` only takes back an earlier `--date`.
+- **`revert -s A B` reverted both under one slot.** `-s` (sign-off) was read as taking a value. Each revert gets its own slot again.
+- **`cherry-pick -m 1 <merge>` added a counted commit without a slot.** It is refused now; `cherry-pick -n -m 1`, then `gitdrop commit`, gives the copy a slot.
+- **`pull --rebase=no` was taken for a rebase**, so its merge commit was not dated after the local commits. Git's false values now mean a merge.
+- **Setup could overwrite, and uninstall delete, your own pre-push hook** when it carried gitdrop's marker line but no checksum. Only the exact old gitdrop hook is replaced now; anything else is kept unless `--force-hooks`.
+- **`pr merge` moved a base branch that was being rebased** in another working tree, so the rebase or the merge was lost. It is refused now, as `git branch -f` refuses it.
+- **A branch with no commits of its own was never pushed.** Staging fast-forwarded to main, or a release branch cut from `origin/main`, said "nothing to push". An explicit push now moves or creates its remote branch.
+- **The timer pushed past a review step.** On a remote whose `remote.<name>.push` sends pushes to review (Gerrit's `refs/for/main`), it pushed straight to the branch. It skips such remotes now.
 
 ### Known limits
 
@@ -52,8 +83,8 @@ A differential test runs 161 scenarios twice, once with `git` and once with `git
 
 ### Verification
 
-- **Git as the judge.** `TestGitCompat` runs 161 scenarios as `git` and as `gitdrop` and compares them. All pass locally, and the 37 remote ones pass against a GitHub repository. [COMMANDS.md](COMMANDS.md) lists the scenarios behind each command.
-- **Tests.** Unit tests, plus 38 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`. Statement coverage is 86.8% across all packages, and 100% in `internal/schedule`.
+- **Git as the judge.** `TestGitCompat` runs 194 scenarios as `git` and as `gitdrop` and compares them, commits by content and identity. All pass locally, and the 67 remote ones, pull requests merged by GitHub included, pass against a GitHub repository. [COMMANDS.md](COMMANDS.md) lists the scenarios behind each command.
+- **Tests.** Unit tests, plus 59 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`. Statement coverage is 86.8% across all packages, and 100% in `internal/schedule`.
 - **Random-history test.** It drives commits, amends, rebases, merges, resets, pushes and remote divergence against an independent model of the rules. Each seed uses its own time zones. The latest run, with every action including remote divergence, was 20 seeds × 150 steps: 0 violations. One sample seed made 759 rule checks, 5 teammate pushes and 4 divergence resolutions.
 - **Concurrency test.** Six worktrees commit at once and never exceed the shared limit. It passed 5 runs out of 5.
 - **Offline run.** A full session (setup, limit, commit past the limit, queue, plan, push, hook refusal, doctor, uninstall) passed in a network namespace with no interfaces up.

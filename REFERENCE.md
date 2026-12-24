@@ -70,6 +70,8 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 | `gitdrop -C <path> <command>` | Works. Other global options (`-c`, `--git-dir`) are refused before gitdrop's own commands. |
 | `gitdrop push --force`, `gitdrop push origin +main` | Refused. Use `--force-with-lease`. |
 | a branch whose upstream has another name (`git switch -c feature origin/main`) | `push` refuses, like Git's default, so feature work never lands on `main`; the catch-up timer refuses too. `git branch --unset-upstream feature`, then `gitdrop push -u`, pushes it as `origin/feature`. |
+| `gitdrop push origin feature` | Goes to `origin/feature`, whatever `feature`'s upstream is, as in Git. `-u` makes that the upstream. |
+| a branch whose remote branch was deleted (a merged pull request, then `fetch --prune`) | `queue` shows it `(gone)`. The timer (`push --all-due`) skips it; an explicit push re-creates it. |
 | the remote has commits you lack | `push` asks: yours on top, merge, keep theirs, or overwrite (README, "Queue and push"). |
 | your own pre-push hook | `setup` leaves it alone and asks you to add `gitdrop __pre-push "$@" || exit 1` to it, or to run `setup --no-hook`. |
 | `git push --no-verify`, another clone, another machine, a client without hooks | **Not guarded.** The hook is a local safety net, not an enforcement point. |
@@ -116,7 +118,7 @@ Commits are never touched. Scheduled commits keep their dates, and plain `git pu
 
 | Symptom | Cause and fix |
 |---|---|
-| A push from an IDE or GUI fails with `gitdrop: not found` | The hook runs `gitdrop` from PATH, and the GUI's PATH lacks it. The push is refused (the guard fails closed). Put gitdrop on the GUI's PATH, for example with a link in `/usr/local/bin`. |
+| A push from an IDE, a GUI or the catch-up timer fails with `gitdrop: not found` | The hook was written by a gitdrop from before 2026-12-24, which ran `gitdrop` from PATH only; the timer's PATH (systemd's) and a GUI's often lack `~/go/bin`. The push is refused (the guard fails closed). Run `gitdrop setup` in the repository again: the new hook falls back to gitdrop's full path. A hook you wrote yourself needs the full path in its `gitdrop __pre-push` line. |
 | `doctor`: "the pre-push hook … was changed since gitdrop wrote it" | Someone edited it. Check that it still runs `gitdrop __pre-push`, or `gitdrop setup --force-hooks` to restore gitdrop's (yours is kept as a backup). |
 | `invalid config …` | The message names the file and the field. Unknown fields are refused on purpose. |
 | A commit you just made shows as waiting for a second | A commit is dated at least one second after the commit it builds on, so a second commit made within the same second is dated one second ahead. It is due a moment later. |
