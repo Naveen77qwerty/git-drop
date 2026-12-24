@@ -1,0 +1,24 @@
+# --porcelain asks git push for machine-readable output on stdout, which IDEs
+# parse. gitdrop's own lines ("main: pushed 1 commit ...", "nothing to push")
+# go to stderr then, so stdout holds only what git push printed.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+edit a.txt due
+gitat 2026-12-20T09:00:00Z commit -qam due
+
+exec gitdrop push --porcelain
+stdout '^To '
+stdout '^Done$'
+! stdout 'main: pushed'
+stderr '^main: pushed 1 commit to origin/main$'
+
+exec gitdrop push --porcelain
+! stdout .
+stderr '^main: nothing to push$'

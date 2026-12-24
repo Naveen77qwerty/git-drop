@@ -44,11 +44,11 @@ func resolveDiverged(s *session, l queue.Lane, remote, dest string, f pushFlags)
 	case "":
 		return 1, WithHint(SafetyError(fmt.Sprintf("%s: %s has commits that %s does not; nothing pushed", name, theirs, name)), divergeHint)
 	case divergeSkip:
-		fmt.Fprintf(s.opts.Out, "%s: skipped; nothing pushed\n", name)
+		fmt.Fprintf(f.say(s), "%s: skipped; nothing pushed\n", name)
 		return 0, nil
 	}
 	if f.dryRun {
-		fmt.Fprintf(s.opts.Out, "%s: would %s (%s has commits that %s does not)\n", name, choice, theirs, name)
+		fmt.Fprintf(f.say(s), "%s: would %s (%s has commits that %s does not)\n", name, choice, theirs, name)
 		return 0, nil
 	}
 	again := f
@@ -102,7 +102,7 @@ func resolveDiverged(s *session, l queue.Lane, remote, dest string, f pushFlags)
 		} else if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "update-ref", "refs/heads/"+name, l.Base, l.Branch.Tip); err != nil {
 			return 1, GitError("cannot move "+name, err)
 		}
-		fmt.Fprintf(s.opts.Out, "%s: now matches %s; your %s saved as %s (restore with `git branch <name> %s`)\n",
+		fmt.Fprintf(f.say(s), "%s: now matches %s; your %s saved as %s (restore with `git branch <name> %s`)\n",
 			name, theirs, plural(len(l.Commits), "commit is", "commits are"), kept, kept)
 	}
 	snap, _, err := s.sync()
