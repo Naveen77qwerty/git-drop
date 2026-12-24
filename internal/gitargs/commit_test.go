@@ -33,6 +33,15 @@ func TestParseCommit(t *testing.T) {
 		{"reset author", []string{"--reset-author"}, Commit{GitArgs: []string{"--reset-author"}, ResetAuthor: true}},
 		{"dry run", []string{"--dry-run"}, Commit{GitArgs: []string{"--dry-run"}, DryRun: true}},
 		{"porcelain implies dry run", []string{"--porcelain"}, Commit{GitArgs: []string{"--porcelain"}, DryRun: true}},
+		// As in Git: the last of --dry-run/--no-dry-run wins, a status format
+		// implies a dry run whatever --no-dry-run says, and any --no-<format>
+		// clears the format.
+		{"dry run then no dry run", []string{"--dry-run", "--no-dry-run"}, Commit{GitArgs: []string{"--dry-run", "--no-dry-run"}}},
+		{"no dry run then short", []string{"--no-dry-run", "--short"}, Commit{GitArgs: []string{"--no-dry-run", "--short"}, DryRun: true}},
+		{"short then no dry run", []string{"--short", "--no-dry-run"}, Commit{GitArgs: []string{"--short", "--no-dry-run"}, DryRun: true}},
+		{"short then no short", []string{"--short", "--no-short"}, Commit{GitArgs: []string{"--short", "--no-short"}}},
+		{"short then no long", []string{"--short", "--no-long"}, Commit{GitArgs: []string{"--short", "--no-long"}}},
+		{"dry run then no short", []string{"--dry-run", "--no-short"}, Commit{GitArgs: []string{"--dry-run", "--no-short"}, DryRun: true}},
 		{"help", []string{"-h"}, Commit{GitArgs: []string{"-h"}, Help: true}},
 		{"optional gpg key stays attached", []string{"-S", "-m", "x"}, Commit{GitArgs: []string{"-S", "-m", "x"}, Message: true}},
 		{"unified takes a value", []string{"-v", "-U", "5", "-m", "x"}, Commit{GitArgs: []string{"-v", "-U", "5", "-m", "x"}, Message: true}},

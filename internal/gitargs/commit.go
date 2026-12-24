@@ -74,6 +74,10 @@ type Commit struct {
 func ParseCommit(args []string) (Commit, error) {
 	var c Commit
 	var date, at string
+	// As in Git, the last of --dry-run/--no-dry-run wins, and a status
+	// format (--short, --porcelain, --long; any --no-<format> clears it)
+	// implies a dry run whatever --no-dry-run says.
+	var dry, format bool
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -111,6 +115,12 @@ func ParseCommit(args []string) (Commit, error) {
 				val = args[i]
 				c.GitArgs = append(c.GitArgs, val)
 			}
+			switch opt {
+			case "dry-run":
+				dry = !negated
+			case "short", "porcelain", "long":
+				format = !negated
+			}
 			c.noteLong(opt, negated)
 		case strings.HasPrefix(a, "-") && a != "-":
 			next, err := c.shortCluster(args, i)
@@ -124,6 +134,7 @@ func ParseCommit(args []string) (Commit, error) {
 			c.Selects = true
 		}
 	}
+	c.DryRun = dry || format
 	return c, c.setSchedule(date, at)
 }
 
@@ -156,9 +167,6 @@ func (c *Commit) noteLong(opt string, negated bool) {
 		c.AllowEmpty = !negated
 	case "include", "only", "patch", "interactive", "pathspec-from-file":
 		c.Selects = c.Selects || !negated
-	case "dry-run", "short", "porcelain", "long":
-		// --short, --porcelain and --long imply --dry-run.
-		c.DryRun = c.DryRun || !negated
 	case "help":
 		c.Help = true
 	}
