@@ -23,8 +23,17 @@ stderr 'a copy of a merge is a new commit that would count without a slot'
 stderr 'gitdrop cherry-pick -n -m 1'
 ! exec gitdrop cherry-pick --mainline=1 feature
 ! exec gitdrop cherry-pick -m1 feature
+# Git also reads a cluster ending in m (-xm 1) and an abbreviation (--main).
+! exec gitdrop cherry-pick -xm 1 feature
+stderr 'a copy of a merge'
+! exec gitdrop cherry-pick --main 1 feature
+stderr 'a copy of a merge'
 exec git log --format=%s -1
 stdout '^base$'
+
+# -n inside a cluster still means no commit, so nothing is refused.
+exec gitdrop cherry-pick -nm 1 feature
+exec git reset -q --hard
 
 exec gitdrop cherry-pick -n -m 1 feature
 exec gitdrop commit -qm 'picked merge'

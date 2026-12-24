@@ -544,7 +544,7 @@ gitdrop cherry-pick -n abc1234 && gitdrop commit -m "Picked, adjusted"
 | You ran | Message | Instead |
 |---|---|---|
 | `gitdrop commit` while a cherry-pick is stopped | `a cherry-pick is in progress` | `gitdrop cherry-pick --continue` keeps the original's date. A `gitdrop commit` would overwrite it, so it is refused. |
-| `cherry-pick -m 1 <merge>` (without `-n`) | `a copy of a merge is a new commit that would count without a slot` | `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit`. Merges never count, so the copy is new work, not the copy of a counted commit. |
+| `cherry-pick -m 1 <merge>` (also `-xm 1`, `--main 1`; without `-n`) | `a copy of a merge is a new commit that would count without a slot` | `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit`. Merges never count, so the copy is new work, not the copy of a counted commit. |
 
 **Checked by** `cherry-pick-one`, `cherry-pick-range`, `cherry-pick-x`,
 `cherry-pick-no-commit`, `cherry-pick-merge`,

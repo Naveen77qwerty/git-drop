@@ -39,15 +39,27 @@ func positional(args []string) []string {
 	return out
 }
 
-// mainline reports whether cherry-pick args pick a merge (-m <n>, -m<n>,
-// --mainline[=<n>]).
-func mainline(args []string) bool {
+// pickOpt reports whether cherry-pick args hold the short option c, alone or
+// in a cluster such as -xm, or the long option long or an abbreviation of it,
+// as Git reads them.
+func pickOpt(args []string, c byte, long string) bool {
 	for _, a := range args {
-		if a == "--" {
+		switch {
+		case a == "--":
 			return false
-		}
-		if strings.HasPrefix(a, "-m") || a == "--mainline" || strings.HasPrefix(a, "--mainline=") {
-			return true
+		case strings.HasPrefix(a, "--"):
+			if name, _, _ := strings.Cut(a[2:], "="); name != "" && strings.HasPrefix(long, name) {
+				return true
+			}
+		case strings.HasPrefix(a, "-"):
+			for j := 1; j < len(a); j++ {
+				if a[j] == c {
+					return true
+				}
+				if strings.IndexByte("mXS", a[j]) >= 0 {
+					break // the rest of the cluster is this option's value
+				}
+			}
 		}
 	}
 	return false
@@ -187,7 +199,7 @@ so the branch stays in order.`,
 			if hasAny(args, "--abort", "--quit") {
 				return plain(s, append([]string{"cherry-pick"}, args...)...)
 			}
-			if mainline(args) && !hasAny(args, "-n", "--no-commit") {
+			if pickOpt(args, 'm', "mainline") && !pickOpt(args, 'n', "no-commit") {
 				return WithHint(UnsupportedError("a copy of a merge is a new commit that would count without a slot (merges never count, so it is not a copy of a counted commit)"),
 					"run `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit` to give it a slot")
 			}
