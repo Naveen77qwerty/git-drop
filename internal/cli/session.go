@@ -105,6 +105,11 @@ func (s *session) register() error {
 			reg.Repositories = append(reg.Repositories, state.Repository{
 				ID: id, Root: s.repo.Root, RegisteredAt: s.now, ToolVersion: s.opts.Version,
 			})
+		case reg.Repositories[i].Root != s.repo.Root && notThere(s.opts, reg.Repositories[i]) == "":
+			// The old root still holds this repository: this is a linked
+			// worktree or a copy of it, not a move. The entry stays where
+			// the timer finds the repository itself.
+			return nil
 		case reg.Repositories[i].Root != s.repo.Root:
 			reg.Repositories[i].Root = s.repo.Root // the directory moved
 		default:
