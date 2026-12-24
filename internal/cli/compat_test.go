@@ -299,7 +299,14 @@ api() {
 remote_tip() { git ls-remote origin "refs/heads/$1" | cut -f1; }
 pr_open() {
 	if [ -n "$GH_REPO" ]; then
-		api POST /pulls "$(printf '{"title":"compat %s","head":"%s","base":"%s"}' "$1" "$1" "$2")" | jq -r .number
+		local n i
+		n=$(api POST /pulls "$(printf '{"title":"compat %s","head":"%s","base":"%s"}' "$1" "$1" "$2")" | jq -r .number)
+		# GitHub creates refs/pull/<n>/head a moment after it answers.
+		for i in $(seq 1 20); do
+			if [ -n "$(git ls-remote origin "refs/pull/$n/head")" ]; then break; fi
+			sleep 1
+		done
+		echo "$n"
 	else
 		local n; n=$(( $(git ls-remote origin 'refs/pull/*' | wc -l) + 1 ))
 		git push -q origin "refs/heads/$1:refs/pull/$n/head" 2>/dev/null; echo "$n"
