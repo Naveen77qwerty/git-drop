@@ -224,6 +224,9 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		for _, l := range snap.Lanes {
 			switch {
 			case len(l.Commits) == 0:
+			case f.allDue && l.Remote == "" && (l.Branch.PushRemote == "" || l.Branch.PushRemote == "."):
+				// No remote at all (a local-only repository): nowhere to push,
+				// and the timer must not fail for it every hour.
 			case f.allDue && l.Gone:
 				// After a squash or rebase merge the branch's commits are on no
 				// remote branch, so they look outgoing; the timer must not

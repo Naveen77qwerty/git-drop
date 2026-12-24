@@ -1,0 +1,32 @@
+# The catch-up timer (push --all-due) walks every registered repository. One
+# with no remote at all (a local notes repository, say) has nowhere to push:
+# the timer skips it instead of failing every hour. An explicit push there
+# still reports the missing remote, as git push does.
+
+exec git init -q --bare remote.git
+exec git init -q shared
+cd shared
+edit a.txt a
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+edit b.txt b
+exec git add b.txt
+gitat 2026-12-02T09:00:00Z commit -qm due-work
+
+cd $WORK
+exec git init -q local
+cd local
+edit n.txt n
+exec git add n.txt
+gitat 2026-12-02T09:00:00Z commit -qm note
+exec gitdrop setup
+
+exec gitdrop push --all-due
+stdout 'main: pushed 1 commit to origin/main'
+! stderr 'no remote'
+
+! exec gitdrop push --all
+stderr 'branch main has no remote to push to'
