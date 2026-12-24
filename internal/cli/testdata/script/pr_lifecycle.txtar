@@ -23,6 +23,7 @@ exec gitdrop pr create
 stdout '^Created pull request #1: feature -> main \(1 commit\): the only commit$'
 ! exec gitdrop pr create
 stderr 'pull request #1 already proposes feature -> main'
+! stderr 'Usage:'
 
 exec gitdrop pr edit 1 -t 'Better title' -m 'Now with a description.'
 exec gitdrop pr view 1

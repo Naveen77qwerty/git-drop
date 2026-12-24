@@ -140,7 +140,7 @@ func newPRCreate(opts Options) *cobra.Command {
 			err = updatePRs(s, func(p *state.PRs) error {
 				for _, pr := range p.PRs {
 					if pr.State == state.PROpen && pr.Head == head && pr.Base == base {
-						return UsageError(fmt.Sprintf("pull request #%d already proposes %s -> %s", pr.Number, head, base))
+						return UnsupportedError(fmt.Sprintf("pull request #%d already proposes %s -> %s", pr.Number, head, base))
 					}
 				}
 				created = state.PR{Number: p.Next, Title: title, Body: body, Head: head, Base: base,
