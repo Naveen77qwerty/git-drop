@@ -276,7 +276,9 @@ func scheduledCommit(s *session, sc scheduled) error {
 		if i >= 0 {
 			newHead := s.head()
 			e := &q.Entries[i]
-			if runErr == nil && code == 0 && newHead != "" && newHead != oldHead {
+			// HEAD moved: Git wrote the commit, even if it then exited
+			// nonzero (Ctrl-C, or a closed pipe while it printed).
+			if runErr == nil && newHead != "" && newHead != oldHead {
 				c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead)
 				if err != nil {
 					return err
@@ -445,7 +447,7 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 			return err
 		}
 		newHead := s.head()
-		if code == 0 && newHead != old.ID {
+		if newHead != old.ID { // amended, whatever Git's exit status
 			c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead)
 			if err != nil {
 				return err

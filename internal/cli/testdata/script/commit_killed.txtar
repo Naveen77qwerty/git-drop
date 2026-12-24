@@ -1,0 +1,27 @@
+# Git can exit nonzero after it wrote the commit: Ctrl-C or a closed pipe
+# while it prints the summary. The commit exists with the reserved date, so
+# gitdrop records it as the queue entry it reserved (forced, here) instead
+# of canceling the entry and leaving the commit to be counted as a plain one.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec gitdrop limit 1
+
+# A post-commit hook that kills Git once the commit is written.
+cp $WORK/kill-git .git/hooks/post-commit
+chmod 0755 .git/hooks/post-commit
+edit a.txt forced
+! exec gitdrop force -qam forced
+rm .git/hooks/post-commit
+exec git log --format=%s -1
+stdout '^forced$'
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 0 of 1 counted, 1 left'
+stdout 'forced'
+
+-- kill-git --
+#!/bin/sh
+kill -TERM $PPID
