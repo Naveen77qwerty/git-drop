@@ -1,0 +1,29 @@
+# A hook with gitdrop's marker but no checksum line was either written by
+# gitdrop before hooks carried a checksum, or made (or edited) by you. Only
+# the exact old form is gitdrop's; anything else counts as edited, so setup
+# and uninstall leave it alone unless told otherwise. Before, setup replaced
+# it and uninstall deleted it.
+
+exec git init -q repo
+cd repo
+cp $WORK/edited-old-hook .git/hooks/pre-push
+chmod 0755 .git/hooks/pre-push
+
+! exec gitdrop setup
+stderr 'was changed since gitdrop wrote it'
+cmp .git/hooks/pre-push $WORK/edited-old-hook
+
+exec gitdrop uninstall
+stdout 'Left pre-push hook .* alone: it was changed since gitdrop wrote it'
+cmp .git/hooks/pre-push $WORK/edited-old-hook
+
+# --force-hooks replaces it and keeps a backup, as for an edited hook.
+exec gitdrop setup --force-hooks
+exists .git/hooks/pre-push
+! cmp .git/hooks/pre-push $WORK/edited-old-hook
+
+-- edited-old-hook --
+#!/bin/sh
+# gitdrop-managed pre-push hook (remove with `gitdrop uninstall`)
+./scripts/lint.sh || exit 1
+exec gitdrop __pre-push "$@"

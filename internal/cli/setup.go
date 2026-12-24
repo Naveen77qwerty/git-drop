@@ -233,14 +233,28 @@ func inspectHook(path string) (hookState, []byte, error) {
 		return hookForeign, data, nil
 	}
 	i := strings.LastIndex(text, "\n"+hookSumPrefix)
-	if i < 0 {
+	if i < 0 && oldStockHook(text) {
 		return hookOurs, data, nil // written before hooks carried a checksum
+	}
+	if i < 0 {
+		return hookEdited, data, nil
 	}
 	body, rest := text[:i+1], text[i+1+len(hookSumPrefix):]
 	if rest != hookSum([]byte(body))+"\n" {
 		return hookEdited, data, nil
 	}
 	return hookOurs, data, nil
+}
+
+// oldStockHook reports whether text is a hook exactly as gitdrop wrote it
+// before hooks carried a checksum: one exec of "gitdrop" or of its full path.
+func oldStockHook(text string) bool {
+	bin, ok := strings.CutPrefix(text, "#!/bin/sh\n"+hookMarker+" (remove with `gitdrop uninstall`)\nexec ")
+	if !ok {
+		return false
+	}
+	bin, ok = strings.CutSuffix(bin, " __pre-push \"$@\"\n")
+	return ok && bin != "" && !strings.Contains(bin, "\n")
 }
 
 // installHook writes the managed pre-push hook into dir, refusing to replace
