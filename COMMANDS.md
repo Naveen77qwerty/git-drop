@@ -441,7 +441,8 @@ gitdrop merge a b c                     # octopus
 `merge-unrelated`, `merge-log`, `merge-annotated-tag`, `squash-merge-push`
 (also against GitHub);
 [merge.txtar](internal/cli/testdata/script/merge.txtar),
-[merge_conflict.txtar](internal/cli/testdata/script/merge_conflict.txtar).
+[merge_conflict.txtar](internal/cli/testdata/script/merge_conflict.txtar),
+[merge_floor.txtar](internal/cli/testdata/script/merge_floor.txtar).
 
 ## `gitdrop rebase`
 
@@ -1261,7 +1262,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 68.
+[plan.md](plan.md) lists them as decisions 43 to 69.
 
 **Run it yourself**
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,8 +108,13 @@ conflict, resolve it and finish with gitdrop commit (or gitdrop merge
 				return plain(s, append([]string{"merge"}, args...)...)
 			}
 			revs := append([]string{"HEAD"}, positional(args)...)
-			if hasAny(args, "--continue") {
+			switch {
+			case hasAny(args, "--continue"):
 				revs = append(revs, "MERGE_HEAD")
+			case slices.Contains(args, "-"):
+				revs = append(revs, "@{-1}") // git merge - merges the previous branch
+			case len(revs) == 1:
+				revs = append(revs, "@{upstream}") // a bare git merge merges the upstream
 			}
 			when := later(s.now, s.floorAfter(revs...))
 			return runRecorded(s, state.KindMerge, "gitdrop merge", 0, git.DateEnv(when), append([]string{"merge"}, args...)...)

@@ -72,6 +72,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **Using gitdrop in a linked worktree could stop the timer for the repository.** The registry followed the worktree, and once it was removed the timer skipped the repository. A worktree or a `cp -r` copy no longer takes the entry over.
 - **Commands started at once in a new repository could each give it a different ID.** Its ID is now created under the state lock, so they agree.
 - **`--no-push-option -o x` sent no push option**, and `--no-follow-tags --follow-tags` followed no tags: gitdrop reordered them. They now reach Git in the order given.
+- **`gitdrop merge -` and a bare `gitdrop merge` could date the merge before its other side.** That side now sets the floor too.
 
 ### Known limits
 
