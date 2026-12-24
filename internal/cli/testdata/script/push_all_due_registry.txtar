@@ -1,0 +1,55 @@
+# The catch-up timer (push --all-due) finds each registered repository at
+# its last known root. Before it pushes one, it checks that the root still
+# holds that repository:
+# - a root that no longer exists (the clone was deleted, or it is on a disk
+#   that is not mounted) is skipped with one line;
+# - a root that holds another repository now (the registered one moved, and
+#   something else took its place) is skipped too, and that other repository
+#   is neither pushed nor registered.
+# Neither makes the timer fail. The registration stays: a disk that comes
+# back, or any gitdrop command in the moved repository, brings it back.
+
+exec git init -q --bare remote.git
+exec git init -q c
+cd c
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+edit b.txt b
+exec git add b.txt
+gitat 2026-12-02T09:00:00Z commit -qm due-work
+exec gitdrop queue
+cd $WORK
+
+# The disk is unmounted.
+mv c c.away
+exec gitdrop push --all-due
+stdout '^== .*/c: no such directory \(deleted, or on a disk that is not mounted\); not pushed$'
+! stderr .
+
+# Another repository took its place, with work nobody asked gitdrop to push.
+exec git init -q --bare other.git
+exec git init -q c
+cd c
+edit x.txt x
+exec git add x.txt
+gitat 2026-12-01T09:00:00Z commit -qm other-work
+exec git remote add origin $WORK/other.git
+cd $WORK
+exec gitdrop push --all-due
+stdout '^== .*/c: not this repository any more \(it moved, or another took its place\); not pushed$'
+! stderr .
+! exec git --git-dir=other.git rev-parse -q --verify refs/heads/main
+cd c
+! exec git config --get gitdrop.id
+cd $WORK
+
+# It is back: the next run pushes it.
+rm c
+mv c.away c
+exec gitdrop push --all-due
+stdout 'main: pushed 1 commit to origin/main'
+exec git --git-dir=remote.git log --format=%s -1 main
+stdout '^due-work$'

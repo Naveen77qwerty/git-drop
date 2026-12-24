@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -436,8 +438,17 @@ func pushAllDue(opts Options, f pushFlags) error {
 	}); err != nil {
 		return StateError("cannot read the registry", err)
 	}
+	// A Git alias run in a linked worktree sets GIT_DIR, which would make
+	// every registered repository look like that one.
+	for _, k := range localGitEnv {
+		os.Unsetenv(k)
+	}
 	failed := 0
 	for _, repo := range reg.Repositories {
+		if why := notThere(opts, repo); why != "" {
+			fmt.Fprintf(opts.Out, "== %s: %s; not pushed\n", repo.Root, why)
+			continue
+		}
 		o := opts
 		o.Dir = repo.Root
 		fmt.Fprintf(opts.Out, "== %s\n", repo.Root)
@@ -458,6 +469,30 @@ func pushAllDue(opts Options, f pushFlags) error {
 		return ExitStatus(1)
 	}
 	return nil
+}
+
+// localGitEnv are the variables that tie Git to one repository: Git's own
+// list (git rev-parse --local-env-vars) less the -c settings, which Git also
+// keeps when it works in another repository.
+var localGitEnv = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_OBJECT_DIRECTORY",
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+	"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
+	"GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+}
+
+// notThere says why a registered repository's last known root no longer
+// holds it, or "". The timer must not push (or register) whatever else is at
+// that path now, and must not fail every hour for a clone that is gone.
+func notThere(opts Options, repo state.Repository) string {
+	if _, err := os.Stat(repo.Root); errors.Is(err, fs.ErrNotExist) {
+		return "no such directory (deleted, or on a disk that is not mounted)"
+	}
+	id, _, err := git.ConfigGet(context.Background(), opts.Git, repo.Root, idKey)
+	if err == nil && id != repo.ID {
+		return "not this repository any more (it moved, or another took its place)"
+	}
+	return ""
 }
 
 func newPrePushCommand(opts Options) *cobra.Command {

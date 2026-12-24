@@ -1,0 +1,46 @@
+# Git sets GIT_DIR for a shell alias run in a linked worktree. `gitdrop push
+# --all-due` started that way must still push each registered repository as
+# itself, not take every one for the repository the alias ran in.
+
+exec git init -q --bare c.git
+exec git init -q c
+cd c
+edit a.txt c
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm c-base
+exec git remote add origin $WORK/c.git
+exec git push -q -u origin main
+edit b.txt b
+exec git add b.txt
+gitat 2026-12-02T09:00:00Z commit -qm c-due
+exec gitdrop queue
+cd $WORK
+
+exec git init -q --bare d.git
+exec git init -q d
+cd d
+edit a.txt d
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm d-base
+exec git remote add origin $WORK/d.git
+exec git push -q -u origin main
+exec git worktree add -q --detach ../d-wt
+exec git config alias.due '!gitdrop push --all-due'
+exec gitdrop queue
+
+cd $WORK/d-wt
+exec git due
+stdout '^== .*/c$'
+stdout 'main: pushed 1 commit to origin/main'
+stdout '^== .*/d$'
+exec git --git-dir=$WORK/c.git log --format=%s -1 main
+stdout '^c-due$'
+exec git --git-dir=$WORK/d.git log --format=%s -1 main
+stdout '^d-base$'
+
+# The registry still has each repository at its own root.
+cd $WORK
+exec gitdrop push --all-due
+stdout '^== .*/c$'
+stdout '^== .*/d$'
+! stdout 'd-wt'
