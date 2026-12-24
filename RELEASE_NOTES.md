@@ -70,6 +70,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **The timer pushed past a review step.** On a remote whose `remote.<name>.push` sends pushes to review (Gerrit's `refs/for/main`), it pushed straight to the branch. It skips such remotes now.
 - **`--keep-remote` could undo a teammate's work in another working tree.** It moved a branch checked out there without updating its files. It refuses that now, as `git branch -f` does.
 - **Using gitdrop in a linked worktree could stop the timer for the repository.** The registry followed the worktree, and once it was removed the timer skipped the repository. A worktree or a `cp -r` copy no longer takes the entry over.
+- **Commands started at once in a new repository could each give it a different ID.** Its ID is now created under the state lock, so they agree.
 
 ### Known limits
 

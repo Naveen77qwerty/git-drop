@@ -79,22 +79,24 @@ func openSession(opts Options) (*session, error) {
 // register makes sure the repository has an ID and a registry entry with its
 // current root.
 func (s *session) register() error {
-	id, ok, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, idKey)
-	if err != nil {
-		return GitError("cannot read the repository configuration", err)
-	}
-	if !ok || !state.ValidRepoID(id) {
-		buf := make([]byte, 16)
-		if _, err := rand.Read(buf); err != nil {
-			return StateError("cannot create a repository id", err)
-		}
-		id = hex.EncodeToString(buf)
-		if err := git.ConfigSetLocal(s.ctx, s.opts.Git, s.repo.Root, idKey, id); err != nil {
-			return GitError("cannot record the repository id", err)
-		}
-	}
-	s.id = id
+	// The ID is read, and on first use created, under the state lock: two
+	// commands starting at once in a new repository must agree on one.
 	return s.locked(func(st *state.Store) error {
+		id, ok, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, idKey)
+		if err != nil {
+			return GitError("cannot read the repository configuration", err)
+		}
+		if !ok || !state.ValidRepoID(id) {
+			buf := make([]byte, 16)
+			if _, err := rand.Read(buf); err != nil {
+				return StateError("cannot create a repository id", err)
+			}
+			id = hex.EncodeToString(buf)
+			if err := git.ConfigSetLocal(s.ctx, s.opts.Git, s.repo.Root, idKey, id); err != nil {
+				return GitError("cannot record the repository id", err)
+			}
+		}
+		s.id = id
 		reg, err := st.LoadRegistry()
 		if err != nil {
 			return err
