@@ -1,0 +1,25 @@
+# The count compares each commit's author address after .mailmap (%aE) with
+# yours, so yours goes through .mailmap too. A .mailmap entry for your own
+# address (projects map old or work addresses to one name) must not make
+# your commits look like someone else's and switch the limit off.
+
+exec git init -q repo
+cd repo
+edit .mailmap 'Dev Proper <proper@example.com> <dev@example.com>'
+exec git add .mailmap
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+exec gitdrop limit 2
+edit a.txt 1
+exec git add a.txt
+exec gitdrop commit -qm one
+stderr '#1 queued for 2026-12-22 10:00 UTC \(1 of 2 on 2026-12-22\)'
+edit a.txt 2
+exec gitdrop commit -qam two
+stderr '\(after the commit it builds on; 2 of 2 on 2026-12-22\)'
+edit a.txt 3
+exec gitdrop commit -qam three
+stderr '#3 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 2 on 2026-12-23\)'
+
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 2 of 2 counted, 0 left'

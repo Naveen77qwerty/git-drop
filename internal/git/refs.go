@@ -73,6 +73,21 @@ func AuthorIdentity(ctx context.Context, runner *Runner, dir string) (Identity, 
 	return Identity{Name: strings.TrimSpace(line[:lt]), Email: line[lt+1 : gt]}, nil
 }
 
+// MappedEmail returns id's email after .mailmap: what %aE shows for a commit
+// id authors.
+func MappedEmail(ctx context.Context, runner *Runner, dir string, id Identity) (string, error) {
+	res, err := runner.Run(ctx, dir, "check-mailmap", strings.TrimSpace(id.Name+" <"+id.Email+">"))
+	if err != nil {
+		return "", err
+	}
+	line := strings.TrimSpace(string(res.Stdout))
+	lt, gt := strings.Index(line, "<"), strings.LastIndex(line, ">")
+	if lt < 0 || gt < lt {
+		return "", fmt.Errorf("git check-mailmap: unexpected contact %q", line)
+	}
+	return line[lt+1 : gt], nil
+}
+
 // Branch is one local branch and what it tracks.
 type Branch struct {
 	Name        string // short name, e.g. "main" or "feat/x"

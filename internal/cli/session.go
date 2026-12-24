@@ -38,6 +38,7 @@ type session struct {
 	// reader buffers answers to prompts, so typed-ahead input is not lost
 	// between questions.
 	reader *bufio.Reader
+	mail   string // email's answer, once known
 }
 
 // openSession discovers the repository around the working directory,
@@ -186,14 +187,22 @@ func (s *session) policy() schedule.Policy {
 	return schedule.Policy{Limit: s.limit(), Location: s.zone}
 }
 
-// email is the current user's author email, used for counting.
+// email is the current user's author email after .mailmap, used for
+// counting: each commit's address is compared after .mailmap too (%aE), so a
+// .mailmap entry for your own address must apply to both sides.
 func (s *session) email() (string, error) {
+	if s.mail != "" {
+		return s.mail, nil
+	}
 	id, err := git.AuthorIdentity(s.ctx, s.opts.Git, s.repo.Root)
 	if err != nil {
 		return "", WithHint(GitError("cannot determine who you are", err),
 			"set your identity: git config --global user.email you@example.com")
 	}
-	return id.Email, nil
+	if s.mail, err = git.MappedEmail(s.ctx, s.opts.Git, s.repo.Root, id); err != nil {
+		return "", GitError("cannot read .mailmap", err)
+	}
+	return s.mail, nil
 }
 
 // usage returns the scheduler's view of the repository; q must be current.
