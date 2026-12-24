@@ -22,6 +22,7 @@ func TestParseCommit(t *testing.T) {
 		{"gitdrop date and time", []string{"--date", "2026-12-25", "--at=09:30", "-m", "x"},
 			Commit{GitArgs: []string{"-m", "x"}, Date: &d, At: &at, Message: true}},
 		{"date with equals", []string{"--date=2026-12-25", "-m", "x"}, Commit{GitArgs: []string{"-m", "x"}, Date: &d, Message: true}},
+		{"no-date takes back a date", []string{"--date=2026-12-25", "--no-date", "-m", "x"}, Commit{GitArgs: []string{"-m", "x"}, Message: true}},
 		{"amend", []string{"--amend", "--no-edit"}, Commit{GitArgs: []string{"--amend", "--no-edit"}, Amend: true}},
 		{"abbreviated amend", []string{"--amen"}, Commit{GitArgs: []string{"--amen"}, Amend: true}},
 		{"amend then no-amend", []string{"--amend", "--no-amend"}, Commit{GitArgs: []string{"--amend", "--no-amend"}}},

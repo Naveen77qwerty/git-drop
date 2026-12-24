@@ -98,7 +98,13 @@ func ParseCommit(args []string) (Commit, error) {
 				c.GitArgs = append(c.GitArgs, a) // unknown or ambiguous: Git decides
 				continue
 			}
-			if opt == "date" && !negated {
+			if opt == "date" {
+				// gitdrop's own: --no-date takes back an earlier --date.
+				// Passed to Git, it would let -C's author date through.
+				if negated {
+					date = ""
+					continue
+				}
 				v, next, err := value(args, i, "--date")
 				if err != nil {
 					return Commit{}, err

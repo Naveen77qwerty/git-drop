@@ -1,0 +1,26 @@
+# -C/-c/--reuse-message take the message and the authorship of another
+# commit, its author date included. gitdrop sets the date itself: an amend
+# keeps the amended commit's own date, and a new commit gets its slot.
+# `--no-date` only takes back a --date given before it; it never lets the
+# other commit's date through.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+edit a.txt one
+exec gitdrop commit -qam one --date 2026-12-28 --at 09:00
+exec gitdrop commit -q --amend -C HEAD~1
+exec git log -1 --format='%s %ad' --date=iso-strict
+stdout '^base 2026-12-28T09:00:00Z$'
+
+exec gitdrop commit -q --amend -C HEAD~1 --no-date
+exec git log -1 --format='%s %ad' --date=iso-strict
+stdout '^base 2026-12-28T09:00:00Z$'
+
+# A new commit reusing an old message gets a slot, not the old date.
+exec gitdrop commit -q --allow-empty -C HEAD~1 --date 2026-12-29 --no-date
+exec git log -1 --format='%s %ad' --date=iso-strict
+stdout '^base 2026-12-28T10:00:00Z$'

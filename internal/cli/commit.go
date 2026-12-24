@@ -442,7 +442,10 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 		return GitError("cannot read HEAD", err)
 	}
 	committer := later(old.CommitterDate, s.now).In(s.zone)
-	code, err := s.rawRun([]string{"GIT_COMMITTER_DATE=" + git.FormatDate(committer)}, append([]string{"commit"}, p.GitArgs...)...)
+	// --date keeps the author date even with -C/-c, which would take the
+	// other commit's.
+	args := append([]string{"commit", "--date=" + git.FormatDate(old.AuthorDate)}, p.GitArgs...)
+	code, err := s.rawRun([]string{"GIT_COMMITTER_DATE=" + git.FormatDate(committer)}, args...)
 	if err != nil {
 		return err
 	}
