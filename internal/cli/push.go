@@ -510,11 +510,12 @@ func prePush(opts Options, remote string, in io.Reader) error {
 		if strings.Trim(f[1], "0") == "" {
 			continue // a deletion: nothing is sent
 		}
+		// Not sent: what the remote already has. That is its tracking refs,
+		// for a configured remote (a URL has none, and other remotes' say
+		// nothing about it), and the ref's current value there.
 		args := []string{f[1], "--not"}
 		if known {
 			args = append(args, "--remotes="+remote)
-		} else {
-			args = append(args, "--remotes") // pushing to a URL: assume nothing is there
 		}
 		if strings.Trim(f[3], "0") != "" {
 			if _, err := opts.Git.Run(ctx, dir, "cat-file", "-e", f[3]+"^{commit}"); err == nil {

@@ -1,0 +1,41 @@
+# The pre-push guard on a push to a URL instead of a remote name. No tracking
+# ref says what a URL holds, and another remote's copy of a commit (a private
+# backup) says nothing about it. So the guard assumes the URL has none of
+# your commits beyond the pushed ref's current value there, and checks the
+# rest.
+
+exec git init -q --bare origin.git
+exec git init -q --bare backup.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/origin.git
+exec git remote add backup $WORK/backup.git
+exec git push -q -u origin main
+exec gitdrop setup
+
+edit a.txt future
+exec gitdrop commit --date 2026-12-30 -qam future
+# A private backup, past the guard on purpose.
+exec git push -q --no-verify backup main
+
+# By name, origin is refused: origin/main does not have the commit.
+! exec git push -q origin main
+stderr 'refusing to push 1 commit scheduled for later'
+
+# By URL too: backup/main having it proves nothing about the URL.
+! exec git push -q $WORK/origin.git main
+stderr 'refusing to push 1 commit scheduled for later'
+stderr ' future$'
+exec git --git-dir=$WORK/origin.git log --format=%s main
+stdout '^base$'
+! stdout future
+
+# What the URL's branch already holds is not checked again: a due plain
+# commit on top of the backed-up one goes to the backup's URL.
+gitat 2026-12-22T09:00:00Z commit --allow-empty -qm due-on-top
+exec git push -q $WORK/backup.git main
+exec git --git-dir=$WORK/backup.git log --format=%s -1 main
+stdout '^due-on-top$'
