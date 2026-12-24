@@ -83,6 +83,9 @@ type Lane struct {
 	RemoteRef string // destination on the remote, e.g. refs/heads/main
 	Commits   []LaneCommit
 	Truncated bool // older outgoing commits exist but were not read
+	// Gone is set when the branch's upstream is configured but its remote
+	// branch is gone: deleted there (a merged pull request) and pruned here.
+	Gone bool
 	// Base is the remote branch's tip, as last fetched; empty for a branch
 	// the remote does not have. A push must keep it (a fast-forward), so
 	// only lane commits that contain it may be pushed.
@@ -169,7 +172,8 @@ func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot,
 		lane := Lane{Branch: b, Remote: b.Remote, RemoteRef: b.RemoteRef}
 		if p := b.PushRemote; p != b.Remote && p != "" && p != "." {
 			// git push sends the branch elsewhere (a fork), under its own
-			// name; a push remote that does not exist leaves no remote.
+			// name. A push remote that is not a configured remote (a typo,
+			// a URL) has no tracking refs to measure against: no remote.
 			lane.Remote, lane.RemoteRef = "", ""
 			if slices.Contains(remotes, p) {
 				lane.Remote = p
@@ -180,6 +184,7 @@ func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot,
 		if lane.Remote != "" && lane.RemoteRef == "" {
 			lane.RemoteRef = "refs/heads/" + b.Name
 		}
+		lane.Gone = lane.Remote == b.Remote && b.TrackingRef != "" && b.TrackingID == ""
 		limit := maxLane
 		args := []string{"--topo-order", "--reverse"}
 		if lane.Remote == "" {

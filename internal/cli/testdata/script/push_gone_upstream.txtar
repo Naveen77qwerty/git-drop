@@ -1,0 +1,38 @@
+# A branch whose remote branch was deleted (its pull request merged and the
+# branch deleted, then pruned here) has outgoing commits again: after a
+# squash or rebase merge they are on no remote branch. The catch-up timer
+# (push --all-due) leaves such a branch alone, so it never re-creates a
+# deleted branch every hour. Pushing it on purpose still does, as git push.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+gitat 2026-12-02T09:00:00Z commit -qm feature-work
+exec gitdrop push -u
+stdout 'feature: pushed 1 commit to origin/feature'
+
+# The remote deletes the branch; a fetch with --prune notices.
+exec git -C $WORK/remote.git branch -D feature
+exec git fetch -q --prune
+exec gitdrop queue
+stdout 'feature -> origin/feature \(gone\): 1 commit'
+exec gitdrop push --all-due
+stdout 'feature: origin/feature is gone \(deleted on the remote\); not pushed'
+exec git ls-remote --heads $WORK/remote.git feature
+! stdout .
+
+# Named, it is pushed again, as git push would.
+exec gitdrop push origin feature
+stdout 'feature: pushed 1 commit to origin/feature'
+exec git ls-remote --heads $WORK/remote.git feature
+stdout 'refs/heads/feature$'

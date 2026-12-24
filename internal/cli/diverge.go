@@ -56,7 +56,7 @@ func resolveDiverged(s *session, l queue.Lane, remote, dest string, f pushFlags)
 	switch choice {
 	case divergeOverwrite:
 		again.lease = dest + ":" + l.Base
-		return pushLane(s, l, remote, again)
+		return pushLane(s, l, remote, false, again)
 	case divergeRebase, divergeMerge:
 		if name != s.repo.Branch {
 			return 1, WithHint(UnsupportedError(fmt.Sprintf("%s: --%s works on the current branch", name, choice)),
@@ -113,12 +113,13 @@ func resolveDiverged(s *session, l queue.Lane, remote, dest string, f pushFlags)
 	if !ok {
 		return 0, nil
 	}
-	return pushLane(s, nl, remote, again)
+	return pushLane(s, nl, remote, false, again)
 }
 
-// trackingRef is the remote-tracking ref a lane is compared with.
+// trackingRef is the remote-tracking ref a lane is compared with: the
+// upstream's, unless the lane drains into another remote (a fork).
 func trackingRef(l queue.Lane) string {
-	if l.Branch.TrackingRef != "" {
+	if l.Branch.TrackingRef != "" && l.Branch.Remote == l.Remote {
 		return l.Branch.TrackingRef
 	}
 	return "refs/remotes/" + l.Remote + "/" + trimHeads(l.RemoteRef)

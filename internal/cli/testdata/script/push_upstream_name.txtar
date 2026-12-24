@@ -29,6 +29,14 @@ stderr 'its upstream is origin/main, a branch with another name'
 exec git -C $WORK/remote.git log --format=%s main
 ! stdout 'feature work'
 
+# Named on the command line, it goes to its own name, as with git push.
+exec gitdrop push origin feature
+stdout '^feature: pushed 1 commit to origin/feature$'
+exec git -C $WORK/remote.git log --format=%s main
+! stdout 'feature work'
+exec git -C $WORK/remote.git branch -D feature
+exec git fetch -q --prune
+
 # Pushing under its own name: drop the upstream, then push -u.
 exec git branch --unset-upstream feature
 exec gitdrop push -u

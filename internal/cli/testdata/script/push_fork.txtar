@@ -56,9 +56,29 @@ stdout 'main: pushed 1 commit to fork/main'
 exec gitdrop push
 stdout 'main: nothing to push'
 
+# The fork itself moved on (pushed from another clone): --rebase puts the
+# new commit on top of the fork's branch, not origin's.
+cd $WORK
+exec git clone -q fork.git other
+cd other
+edit o.txt o
+exec git add o.txt
+gitat 2026-12-05T09:00:00Z commit -qm other-clone
+exec git push -q origin main
+cd ../repo
+exec git fetch -q fork
+exec gitdrop commit --allow-empty -qm e
+env GITDROP_NOW=2026-12-22T10:05:00Z
+! exec gitdrop push
+stderr 'fork/main has commits that main does not'
+exec gitdrop push --rebase
+stdout 'main: pushed 1 commit to fork/main'
+exec git -C $WORK/fork.git log --format=%s -2 main
+stdout '^e\nother-clone$'
+
 # A push remote that does not exist is reported, not guessed at.
 exec git config branch.main.pushRemote nosuch
 ! exec gitdrop push
-stderr 'main pushes to remote "nosuch", which does not exist'
+stderr 'main pushes to "nosuch", which is not a configured remote'
 ! exec gitdrop push --all
-stderr 'main pushes to remote "nosuch", which does not exist'
+stderr 'main pushes to "nosuch", which is not a configured remote'

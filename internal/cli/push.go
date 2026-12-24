@@ -27,6 +27,9 @@ type pushFlags struct {
 	tags, followTags, del, mirror, prune, atomic bool
 	lease                                        string
 	pushOptions                                  []string
+	// pass holds git push options gitdrop does not act on (--porcelain,
+	// --progress, --thin, -4, ...), passed to git push as given.
+	pass []string
 	// onDiverge is what to do when the remote branch has commits the local
 	// one does not; empty asks at a terminal and refuses elsewhere.
 	onDiverge divergeChoice
@@ -64,12 +67,37 @@ func (f pushFlags) gitArgs() []string {
 	for _, o := range f.pushOptions {
 		args = append(args, "--push-option="+o)
 	}
-	return args
+	return append(args, f.pass...)
+}
+
+// passFlag is a git push option gitdrop passes on unchanged: it appends the
+// option, as given, to the pass list.
+type passFlag struct {
+	to    *[]string
+	name  string
+	value bool // takes a value (--recurse-submodules=check)
+}
+
+func (p passFlag) String() string { return "" }
+func (p passFlag) Type() string {
+	if p.value {
+		return "string"
+	}
+	return "bool"
+}
+func (p passFlag) Set(v string) error {
+	opt := "--" + p.name
+	if p.value && v != "" {
+		opt += "=" + v
+	}
+	*p.to = append(*p.to, opt)
+	return nil
 }
 
 func newPushCommand(opts Options) *cobra.Command {
 	var f pushFlags
 	var rebase, merge, keepRemote bool
+	var repo string
 	cmd := &cobra.Command{
 		Use:   "push [<remote> [<branch>...]]",
 		Short: "Push each branch's due commits, oldest first, holding back the rest",
@@ -116,6 +144,9 @@ not installed.`,
 			if f.onDiverge == divergeOverwrite {
 				f.onDiverge = "" // --force-with-lease overwrites on its own
 			}
+			if repo != "" && len(args) == 0 {
+				args = []string{repo} // --repo is the <remote> argument; a given one wins
+			}
 			if f.allDue {
 				if len(args) > 0 || f.all || f.native() {
 					return UsageError("--all-due takes no other target")
@@ -131,6 +162,8 @@ not installed.`,
 	}
 	fl := cmd.Flags()
 	fl.BoolVar(&f.all, "all", false, "push every branch of this repository")
+	fl.BoolVar(&f.all, "branches", false, "same as --all")
+	fl.StringVar(&repo, "repo", "", "the remote to push to, when no <remote> is given")
 	fl.BoolVar(&f.allDue, "all-due", false, "push every branch of every registered repository")
 	fl.BoolVarP(&f.dryRun, "dry-run", "n", false, "show what would be pushed")
 	fl.BoolVarP(&f.setUpstream, "set-upstream", "u", false, "make the remote branch the upstream of a new branch")
@@ -152,6 +185,23 @@ not installed.`,
 	fl.BoolVar(&f.atomic, "atomic", false, "update all refs on the remote or none (runs as git push)")
 	fl.BoolVarP(&f.force, "force", "f", false, "refused: use --force-with-lease")
 	fl.Lookup("force").Hidden = true
+	// The rest of git push's options change nothing gitdrop decides.
+	for _, o := range []struct {
+		name, short string
+		value       bool
+	}{
+		{"porcelain", "", false}, {"progress", "", false}, {"no-progress", "", false},
+		{"thin", "", false}, {"no-thin", "", false}, {"verify", "", false},
+		{"ipv4", "4", false}, {"ipv6", "6", false}, {"no-follow-tags", "", false},
+		{"signed", "", true}, {"no-signed", "", false},
+		{"recurse-submodules", "", true}, {"no-recurse-submodules", "", false},
+		{"receive-pack", "", true}, {"exec", "", true}, {"no-push-option", "", false},
+	} {
+		flag := fl.VarPF(passFlag{to: &f.pass, name: o.name, value: o.value}, o.name, o.short, "passed to git push")
+		if !o.value || o.name == "signed" {
+			flag.NoOptDefVal = "true" // --signed alone means --signed=true
+		}
+	}
 	return cmd
 }
 
@@ -172,7 +222,14 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 			return UsageError("--all pushes every branch through the queue; push tags and other refs separately")
 		}
 		for _, l := range snap.Lanes {
-			if len(l.Commits) > 0 {
+			switch {
+			case len(l.Commits) == 0:
+			case f.allDue && l.Gone:
+				// After a squash or rebase merge the branch's commits are on no
+				// remote branch, so they look outgoing; the timer must not
+				// re-create the branch the remote deleted.
+				fmt.Fprintf(s.opts.Out, "%s: %s/%s is gone (deleted on the remote); not pushed\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
+			default:
 				lanes = append(lanes, l)
 			}
 		}
@@ -213,8 +270,9 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		}
 	}
 	failed := 0
+	named := !f.all && len(args) > 1
 	for _, l := range lanes {
-		if code, err := pushLane(s, l, remote, f); err != nil || code != 0 {
+		if code, err := pushLane(s, l, remote, named, f); err != nil || code != 0 {
 			if err != nil {
 				report(err, nil, s.opts.Err)
 			}
@@ -276,35 +334,41 @@ func pushNative(s *session, f pushFlags, args []string) error {
 	return nil
 }
 
-// pushLane pushes the ready part of one lane and reports what is left.
-func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error) {
+// pushLane pushes the ready part of one lane and reports what is left. A
+// branch named on the command line goes to its own name, as with git push;
+// otherwise it goes where the lane drains (its upstream).
+func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) (int, error) {
 	out := s.opts.Out
 	dest := l.RemoteRef
 	if remote == "" {
 		remote = l.Remote
 	}
-	if remote != l.Remote || dest == "" {
+	if named || remote != l.Remote || dest == "" {
 		dest = "refs/heads/" + l.Branch.Name
 	}
+	// own: the push goes where the lane drains, so the lane's view of the
+	// remote branch applies. Elsewhere only the dates count, and git push
+	// refuses what would not fast-forward.
+	own := remote == l.Remote && dest == l.RemoteRef
 	if p := l.Branch.PushRemote; remote == "" && p != "" && p != "." {
-		return 1, WithHint(UsageError(fmt.Sprintf("%s pushes to remote %q, which does not exist", l.Branch.Name, p)),
-			fmt.Sprintf("check branch.%s.pushRemote and remote.pushDefault; `git remote` lists the remotes", l.Branch.Name))
+		return 1, WithHint(UsageError(fmt.Sprintf("%s pushes to %q, which is not a configured remote", l.Branch.Name, p)),
+			fmt.Sprintf("point branch.%s.pushRemote or remote.pushDefault at one of `git remote`, or push with `gitdrop git push`", l.Branch.Name))
 	}
 	if remote == "" {
 		return 1, WithHint(UsageError(fmt.Sprintf("branch %s has no remote to push to", l.Branch.Name)),
 			"add one with `git remote add origin <url>`")
 	}
-	if f.lease != "" {
+	if f.lease != "" || !own {
 		l = l.Overwriting()
 	}
 	waiting := l.Waiting()
 	target, n := l.PushTarget()
-	if (target != "" || l.Diverged()) && remote == l.Remote {
+	if (target != "" || l.Diverged()) && own {
 		if err := checkUpstreamName(s, l, dest); err != nil {
 			return 1, err
 		}
 	}
-	if target == "" && l.Diverged() && remote == l.Remote && !f.retried {
+	if target == "" && l.Diverged() && own && !f.retried {
 		return resolveDiverged(s, l, remote, dest, f)
 	}
 	if target == "" && l.Diverged() {
@@ -327,9 +391,12 @@ func pushLane(s *session, l queue.Lane, remote string, f pushFlags) (int, error)
 		return code, err
 	}
 	if code != 0 {
+		if !own {
+			return code, nil
+		}
 		return s.afterRejection(l, remote, f, code)
 	}
-	if f.setUpstream && l.Branch.TrackingRef == "" && !f.dryRun {
+	if f.setUpstream && !f.dryRun {
 		_, err := s.opts.Git.Run(s.ctx, s.repo.Root, "branch", "--set-upstream-to="+remote+"/"+trimHeads(dest), l.Branch.Name)
 		if err != nil {
 			fmt.Fprintf(s.opts.Err, "gitdrop: pushed, but could not set the upstream of %s: %v\n", l.Branch.Name, err)
@@ -501,7 +568,9 @@ func (s *session) afterRejection(l queue.Lane, remote string, f pushFlags, code 
 	if f.retried || f.lease != "" || f.dryRun || l.RemoteRef == "" || remote != l.Remote {
 		return code, nil
 	}
-	if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "fetch", "-q", remote); err != nil {
+	// Only this branch: a plain fetch would do more than git push ever does
+	// (since Git 2.48 it also creates refs/remotes/<remote>/HEAD).
+	if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "fetch", "-q", remote, l.RemoteRef); err != nil {
 		return code, nil // offline or no access: Git's own message stands
 	}
 	snap, _, err := s.sync()

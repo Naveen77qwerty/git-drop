@@ -90,6 +90,7 @@ type laneView struct {
 	Remote    string       `json:"remote,omitempty"`
 	RemoteRef string       `json:"remote_ref,omitempty"`
 	Upstream  string       `json:"upstream,omitempty"`
+	Gone      bool         `json:"gone,omitempty"`
 	Ready     int          `json:"ready"`
 	NextAt    *time.Time   `json:"next_at,omitempty"`
 	Truncated bool         `json:"truncated,omitempty"`
@@ -129,7 +130,7 @@ func buildQueueView(s *session, snap queue.Snapshot, q state.Queue, today schedu
 		if len(l.Commits) == 0 && !all {
 			continue
 		}
-		lv := laneView{Branch: l.Branch.Name, Remote: l.Remote, RemoteRef: l.RemoteRef, Truncated: l.Truncated, Commits: []commitView{}}
+		lv := laneView{Branch: l.Branch.Name, Remote: l.Remote, RemoteRef: l.RemoteRef, Gone: l.Gone, Truncated: l.Truncated, Commits: []commitView{}}
 		if l.Branch.TrackingRef != "" {
 			lv.Upstream = l.Branch.TrackingRef
 		}
@@ -180,6 +181,8 @@ func printQueue(w io.Writer, v queueView, loc *time.Location) {
 	for _, l := range v.Lanes {
 		target := "no remote"
 		switch {
+		case l.Gone:
+			target = l.Remote + "/" + trimHeads(l.RemoteRef) + " (gone)"
 		case l.Upstream != "":
 			target = l.Remote + "/" + trimHeads(l.RemoteRef)
 		case l.Remote != "":
