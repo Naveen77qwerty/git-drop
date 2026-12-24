@@ -1,0 +1,22 @@
+# For git revert, -s is --signoff and takes no value (only merge and pull
+# have -s <strategy>). Read as a value option, it swallowed the next
+# revision, and git reverted both commits under one slot.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+edit b.txt one
+exec git add b.txt
+gitat 2026-12-01T10:00:00Z commit -qm one
+edit c.txt two
+exec git add c.txt
+gitat 2026-12-01T11:00:00Z commit -qm two
+exec gitdrop limit 1
+
+exec gitdrop revert --no-edit -s HEAD HEAD~1
+stderr '#1 queued for 2026-12-22 10:00 UTC \(1 of 1 on 2026-12-22\)'
+stderr '#2 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 1 on 2026-12-23\)'
+exec git log -1 --format=%B
+stdout '^Signed-off-by: Dev <dev@example.com>$'

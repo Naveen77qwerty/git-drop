@@ -38,6 +38,20 @@ func positional(args []string) []string {
 	return out
 }
 
+// mainline reports whether cherry-pick args pick a merge (-m <n>, -m<n>,
+// --mainline[=<n>]).
+func mainline(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if strings.HasPrefix(a, "-m") || a == "--mainline" || strings.HasPrefix(a, "--mainline=") {
+			return true
+		}
+	}
+	return false
+}
+
 func hasAny(args []string, opts ...string) bool {
 	for _, a := range args {
 		for _, o := range opts {
@@ -151,6 +165,10 @@ so the branch stays in order.`,
 			if hasAny(args, "--abort", "--quit") {
 				return plain(s, append([]string{"cherry-pick"}, args...)...)
 			}
+			if mainline(args) && !hasAny(args, "-n", "--no-commit") {
+				return WithHint(UnsupportedError("a copy of a merge is a new commit that would count without a slot (merges never count, so it is not a copy of a counted commit)"),
+					"run `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit` to give it a slot")
+			}
 			when := later(s.now, s.floorAfter("HEAD"))
 			env := []string{"GIT_COMMITTER_DATE=" + git.FormatDate(when)}
 			return runRecorded(s, state.KindCherryPick, "gitdrop cherry-pick", 0, env, append([]string{"cherry-pick"}, args...)...)
@@ -213,7 +231,7 @@ func splitRevs(args []string) (flags, revs []string) {
 		switch {
 		case a == "--":
 			return flags, append(revs, args[i+1:]...)
-		case valueOptions[a]:
+		case valueOptions[a] && a != "-s": // revert's -s is --signoff
 			flags = append(flags, a)
 			if i+1 < len(args) {
 				i++

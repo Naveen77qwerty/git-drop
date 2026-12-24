@@ -117,7 +117,7 @@ git push -q -u origin "$FEAT" 2>/dev/null; step rebase "$MAIN"`},
 	{name: "cherry-pick-x", script: `git switch -qc "$FEAT"; ac b.txt 1 b; git switch -q "$MAIN"; step cherry-pick -x "$FEAT"`},
 	{name: "cherry-pick-no-commit", script: `git switch -qc "$FEAT"; ac b.txt 1 b; git switch -q "$MAIN"; step cherry-pick -n "$FEAT"; step commit -m picked`},
 	{name: "cherry-pick-merge", script: `git switch -qc "$FEAT"; ac b.txt 1 b; git switch -qc side; ac c.txt 1 c; git switch -q "$FEAT"
-gat "@1797762000 +0000" merge -q --no-ff side -m "merge side"; git switch -q "$MAIN"; step cherry-pick -m 1 "$FEAT"`},
+gat "@1797762000 +0000" merge -q --no-ff side -m "merge side"; git switch -q "$MAIN"; step cherry-pick -n -m 1 "$FEAT"; step commit -m "picked merge"`},
 	{name: "cherry-pick-conflict-continue", script: `git switch -qc "$FEAT"; ac a.txt feat "feat a"; git switch -q "$MAIN"; ac a.txt main "main a"
 step cherry-pick "$FEAT"; put a.txt fixed; git add a.txt; step cherry-pick --continue`},
 	{name: "cherry-pick-conflict-skip", script: `git switch -qc "$FEAT"; ac a.txt feat "feat a"; git switch -q "$MAIN"; ac a.txt main "main a"
@@ -305,6 +305,8 @@ refuse "a rebase is in progress" commit -m mid-rebase`},
 	{name: "refuse-commit-mid-cherry-pick", refusal: true, script: `git switch -qc "$FEAT"; ac a.txt feat "feat a"; git switch -q "$MAIN"; ac a.txt main "main a"
 git cherry-pick "$FEAT" > /dev/null 2>&1 || true; put a.txt fixed; git add a.txt
 refuse "a cherry-pick is in progress" commit --no-edit`},
+	{name: "refuse-cherry-pick-mainline", refusal: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; git switch -qc side; ac c.txt 1 c; git switch -q "$FEAT"
+gat "@1797762000 +0000" merge -q --no-ff side -m "merge side"; git switch -q "$MAIN"; refuse "a copy of a merge is a new commit" cherry-pick -m 1 "$FEAT"`},
 	{name: "refuse-shallow", refusal: true, script: `cd ..; git clone -q --depth 1 "file://$ROOT/remote.git" sh; cd sh; c b.txt 1; refuse "shallow clone" commit -m shallow`},
 	{name: "refuse-push-force", remote: true, refusal: true, script: `ac b.txt 1 b; git push -q 2>/dev/null; gat "@1797763000 +0000" commit -q --amend -m b2
 refuse "plain --force is refused" push --force`},

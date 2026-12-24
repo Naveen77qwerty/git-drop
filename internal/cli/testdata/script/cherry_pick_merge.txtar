@@ -1,0 +1,31 @@
+# A copy of a merge (cherry-pick -m) is new work: merges never count, but
+# the copy is an ordinary commit that would, under the merge's date and
+# with no slot. gitdrop refuses it and points to -n, which leaves the
+# changes staged for a scheduled gitdrop commit.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -qc feature
+exec git switch -qc side
+edit c.txt c
+exec git add c.txt
+gitat 2026-12-01T10:00:00Z commit -qm side
+exec git switch -q feature
+exec gitdrop merge -q --no-ff side -m 'merge side'
+exec git switch -q main
+exec gitdrop limit 1
+
+! exec gitdrop cherry-pick -m 1 feature
+stderr 'a copy of a merge is a new commit that would count without a slot'
+stderr 'gitdrop cherry-pick -n -m 1'
+! exec gitdrop cherry-pick --mainline=1 feature
+! exec gitdrop cherry-pick -m1 feature
+exec git log --format=%s -1
+stdout '^base$'
+
+exec gitdrop cherry-pick -n -m 1 feature
+exec gitdrop commit -qm 'picked merge'
+stderr '#2 queued for 2026-12-22 10:00 UTC \(1 of 1 on 2026-12-22\)'
