@@ -64,6 +64,10 @@ func timerUnits(opts Options, bin string) (service, timer string) {
 	fmt.Fprintf(&b, "%s\n[Unit]\nDescription=Push gitdrop commits whose time has come\n\n[Service]\nType=oneshot\n", unitMarker)
 	// Never wait for a password nobody can type.
 	b.WriteString("Environment=GIT_TERMINAL_PROMPT=0\n")
+	// A oneshot service has no time limit, and systemd starts no new run
+	// while one is active: a push hung on a dead connection would stop
+	// the timer for every repository.
+	b.WriteString("TimeoutStartSec=30min\n")
 	for _, k := range timerEnv {
 		if v, ok := opts.Env(k); ok && v != "" {
 			fmt.Fprintf(&b, "Environment=%s\n", unitQuote(k+"="+v))

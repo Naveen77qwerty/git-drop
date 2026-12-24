@@ -28,6 +28,7 @@ grep 'OnCalendar=hourly' $HOME/.config/systemd/user/gitdrop-push.timer
 grep 'Persistent=true' $HOME/.config/systemd/user/gitdrop-push.timer
 grep '^ExecStart=/.* push --all-due$' $HOME/.config/systemd/user/gitdrop-push.service
 grep '^Environment=GIT_TERMINAL_PROMPT=0$' $HOME/.config/systemd/user/gitdrop-push.service
+grep '^TimeoutStartSec=30min$' $HOME/.config/systemd/user/gitdrop-push.service
 grep '^Environment=GITDROP_STATE=' $HOME/.config/systemd/user/gitdrop-push.service
 grep '^--user daemon-reload$' $WORK/systemctl.log
 grep '^--user enable --now gitdrop-push.timer$' $WORK/systemctl.log
