@@ -696,6 +696,7 @@ gitdrop push --dry-run               # "would push ..."
 | `push --all-due` from a Git alias in a linked worktree (Git sets `GIT_DIR` there) | Each registered repository is still pushed as itself. |
 | `push --all-due` (the timer) on a remote with `remote.<name>.push` refspecs (Gerrit's `refs/for/main`) | Not pushed: `main: origin maps pushes through remote.origin.push; not pushed (run gitdrop push)`. The timer pushes straight to the branch, which such a remote does not want. `gitdrop push` follows the refspecs, as `git push` does; `push --all` ignores them, as `git push --all` does. |
 | A branch whose commits are all on the remote under another branch (staging fast-forwarded to main, `git switch -c release origin/main --no-track`) | `push` moves or creates its remote branch: `release: pushed to origin/release (no new commits)`, and `-u` sets the upstream. `--all` and the timer leave such a branch alone, so a branch with no commits of its own is never published on its own. |
+| `--keep-remote` for a branch checked out in another working tree | Refused: `cannot move feature: cannot force update the branch 'feature' used by worktree at <path>`. Run the push in that working tree, where its files follow the branch. |
 | `--force-with-lease` on a branch that still contains its remote branch (it merged the remote's new commits) | The usual push: nothing is overwritten, and commits that wait keep everything above them home. The lease only matters after an amend or a rebase. |
 | Pushing to a fork (`remote.pushDefault`, `pushRemote`) | The branch goes to the fork under its own name, as with `git push`. A commit already on the fork is done. New commits upstream don't block a push that fast-forwards the fork, and upstream commits the fork lacks go along. |
 
@@ -748,6 +749,7 @@ earliest time one is due. `git push --no-verify` skips it.
 [push_all_due_git_dir.txtar](internal/cli/testdata/script/push_all_due_git_dir.txtar),
 [push_all_due_refspec.txtar](internal/cli/testdata/script/push_all_due_refspec.txtar),
 [diverge.txtar](internal/cli/testdata/script/diverge.txtar),
+[diverge_keep_worktree.txtar](internal/cli/testdata/script/diverge_keep_worktree.txtar),
 [prepush_hook.txtar](internal/cli/testdata/script/prepush_hook.txtar),
 [prepush_edge.txtar](internal/cli/testdata/script/prepush_edge.txtar),
 [prepush_url.txtar](internal/cli/testdata/script/prepush_url.txtar),
@@ -1257,8 +1259,8 @@ A whole-repository audit after these runs found and fixed more, each also
 with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
-during a rebase, and others. [plan.md](plan.md) lists them as decisions 43
-to 64.
+during a rebase, `--keep-remote` across working trees, and others.
+[plan.md](plan.md) lists them as decisions 43 to 65.
 
 **Run it yourself**
 

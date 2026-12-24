@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
+	"github.com/Naveen77qwerty/git-drop/internal/git"
 	"github.com/spf13/cobra"
 )
 
@@ -182,4 +184,13 @@ func report(err error, cmd *cobra.Command, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "\n%s", cmd.UsageString())
 	}
 	return kind.ExitCode()
+}
+
+// gitSaid is Git's own message for err, without its "fatal: " prefix.
+func gitSaid(err error) string {
+	var ce *git.CommandError
+	if errors.As(err, &ce) {
+		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ce.Stderr), "fatal: "))
+	}
+	return err.Error()
 }

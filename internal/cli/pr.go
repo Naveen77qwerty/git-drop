@@ -795,12 +795,7 @@ func advanceBranch(s *session, branch, old, new string, pr int) error {
 		return UnsupportedError(fmt.Sprintf("cannot move %s: it changed meanwhile", branch))
 	}
 	if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "branch", "-f", branch, new); err != nil {
-		var ce *git.CommandError
-		detail := err.Error()
-		if errors.As(err, &ce) {
-			detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ce.Stderr), "fatal: "))
-		}
-		return WithHint(UnsupportedError(fmt.Sprintf("cannot move %s: %s", branch, detail)),
+		return WithHint(UnsupportedError(fmt.Sprintf("cannot move %s: %s", branch, gitSaid(err))),
 			"finish or abort the rebase (or bisect) there, then merge again")
 	}
 	return nil

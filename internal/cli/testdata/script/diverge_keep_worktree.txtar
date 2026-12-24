@@ -1,0 +1,47 @@
+# --keep-remote moves your branch to the remote's commits. A branch checked
+# out in another working tree must not move under it: that working tree's
+# files and index would stay yours, and its next commit would undo the
+# remote's commits. Git's `git branch -f` refuses such a branch, and so does
+# gitdrop. Before, the branch moved and gitdrop said it now matched.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git switch -qc feature
+edit f.txt f
+exec git add f.txt
+gitat 2026-12-02T09:00:00Z commit -qm feature-base
+exec git push -q -u origin feature
+exec git switch -q main
+
+cd $WORK
+exec git clone -q -b feature remote.git mate
+cd mate
+edit m.txt mate
+exec git add m.txt
+gitat 2026-12-10T09:00:00Z commit -qm mate-work
+exec git push -q origin feature
+
+cd $WORK/repo
+exec git worktree add -q ../wt feature
+cd ../wt
+edit w.txt mine
+exec git add w.txt
+gitat 2026-12-20T09:00:00Z commit -qm mine
+cd ../repo
+exec git fetch -q origin
+exec git rev-parse feature
+cp stdout $WORK/before
+
+! exec gitdrop push origin feature --keep-remote
+stderr 'cannot move feature: .*worktree at .*wt'
+exec git rev-parse feature
+cmp stdout $WORK/before
+cd ../wt
+exec git status --short
+! stdout .

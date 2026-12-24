@@ -99,8 +99,17 @@ func resolveDiverged(s *session, l queue.Lane, remote, dest string, f pushFlags)
 				}
 				return 1, WithHint(err, "your commits are saved as "+kept+"; commit or stash your changes and try again")
 			}
-		} else if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "update-ref", "refs/heads/"+name, l.Base, l.Branch.Tip); err != nil {
-			return 1, GitError("cannot move "+name, err)
+		} else {
+			// git branch -f, unlike update-ref, refuses a branch checked out
+			// (or being rebased) in another working tree, whose files would
+			// stay ours and undo the remote's commits at its next commit.
+			if cur, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+name); err != nil || cur != l.Branch.Tip {
+				return 1, UnsupportedError(fmt.Sprintf("%s moved meanwhile; nothing changed (your commits are saved as %s)", name, kept))
+			}
+			if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "branch", "-f", name, l.Base); err != nil {
+				return 1, WithHint(UnsupportedError(fmt.Sprintf("cannot move %s: %s", name, gitSaid(err))),
+					"run the push in that working tree, where gitdrop updates its files too")
+			}
 		}
 		fmt.Fprintf(f.say(s), "%s: now matches %s; your %s saved as %s (restore with `git branch <name> %s`)\n",
 			name, theirs, plural(len(l.Commits), "commit is", "commits are"), kept, kept)

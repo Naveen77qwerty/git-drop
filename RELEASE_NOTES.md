@@ -68,6 +68,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **`pr merge` moved a base branch that was being rebased** in another working tree, so the rebase or the merge was lost. It is refused now, as `git branch -f` refuses it.
 - **A branch with no commits of its own was never pushed.** Staging fast-forwarded to main, or a release branch cut from `origin/main`, said "nothing to push". An explicit push now moves or creates its remote branch.
 - **The timer pushed past a review step.** On a remote whose `remote.<name>.push` sends pushes to review (Gerrit's `refs/for/main`), it pushed straight to the branch. It skips such remotes now.
+- **`--keep-remote` could undo a teammate's work in another working tree.** It moved a branch checked out there without updating its files. It refuses that now, as `git branch -f` does.
 
 ### Known limits
 
