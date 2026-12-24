@@ -77,6 +77,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **`gitdrop rebase -m main` could date every replayed commit now.** `-m` was read as taking a value, so gitdrop took the rebase for a no-op and left out `--committer-date-is-author-date`. Only options known to change nothing can make a rebase a no-op now.
 - **`commit -z` was taken for a commit.** Git reads `-z` as `--porcelain`, a dry run; so does gitdrop now. A fuzz test now runs random `commit` command lines through gitdrop's parser and through Git and fails when they disagree.
 - **`gitdrop uninstall` in a `cp -r` copy unregistered the original**, so the timer stopped pushing it, and `--purge` deleted the original's queue. Uninstall in a copy is refused now.
+- **Commits already on the remote could show as outgoing.** Git cuts its walk of "what the remote lacks" short when commit dates run backwards, which scheduled commits cause. The queue now measures each branch from its merge bases with the remote, which are exact.
 
 ### Known limits
 

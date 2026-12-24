@@ -88,6 +88,19 @@ func MappedEmail(ctx context.Context, runner *Runner, dir string, id Identity) (
 	return line[lt+1 : gt], nil
 }
 
+// MergeBases returns the best common ancestors of commit and the union of
+// others (git merge-base --all), or none when they share no history.
+func MergeBases(ctx context.Context, runner *Runner, dir, commit string, others ...string) ([]string, error) {
+	res, err := runner.Run(ctx, dir, append([]string{"merge-base", "--all", commit}, others...)...)
+	if exitCode(err) == 1 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(res.Stdout)), nil
+}
+
 // Branch is one local branch and what it tracks.
 type Branch struct {
 	Name        string // short name, e.g. "main" or "feat/x"

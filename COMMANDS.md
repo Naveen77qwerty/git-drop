@@ -1273,7 +1273,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 73.
+[plan.md](plan.md) lists them as decisions 43 to 74.
 
 **Run it yourself**
 

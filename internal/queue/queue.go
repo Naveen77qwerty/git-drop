@@ -192,7 +192,26 @@ func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot,
 		}
 		args = append(args, "--max-count="+strconv.Itoa(limit+1), b.Tip)
 		if lane.Remote != "" {
-			args = append(args, "--not", "--remotes="+lane.Remote)
+			// What the remote has of the branch is behind the merge bases of
+			// the tip and the remote's branches. Git cuts its walk of `tip
+			// --not --remotes=<remote>` short when commit dates run
+			// backwards, as they do around scheduled commits, and then lists
+			// commits the remote already has; merge-base walks until it is
+			// sure.
+			var refs []string
+			for ref, id := range tracking {
+				if strings.HasPrefix(ref, "refs/remotes/"+lane.Remote+"/") && !slices.Contains(refs, id) {
+					refs = append(refs, id)
+				}
+			}
+			if len(refs) > 0 {
+				slices.Sort(refs)
+				bases, err := git.MergeBases(ctx, r.Runner, r.Dir, b.Tip, refs...)
+				if err != nil {
+					return Snapshot{}, err
+				}
+				args = append(append(args, "--not"), bases...)
+			}
 		}
 		commits, err := git.Log(ctx, r.Runner, r.Dir, args...)
 		if err != nil {

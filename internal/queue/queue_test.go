@@ -353,3 +353,38 @@ func TestUsageInAnEmptyRepository(t *testing.T) {
 		t.Errorf("items = %v, %v", items, err)
 	}
 }
+
+// Git's walk of `tip --not <remote refs>` stops early when commit dates run
+// backwards, as they do around scheduled commits (dated later than plain
+// commits made on top of them): commits already on the remote looked
+// outgoing. This is the history a random-history seed hit; main's four
+// commits are all on origin/b1.
+func TestLaneWithCommitDatesRunningBackwards(t *testing.T) {
+	r := setup(t)
+	at := func(day, h, m, s int) time.Time { return time.Date(2026, 12, day, h, m, s, 0, time.UTC) }
+	commits := func(branch string, times ...time.Time) {
+		for i, when := range times {
+			r.CommitFileAt(branch+".txt", fmt.Sprint(i), fmt.Sprintf("%s %d", branch, i), when)
+		}
+	}
+	commits("main", at(25, 22, 40, 0), at(25, 23, 30, 0), at(26, 0, 30, 0), at(26, 3, 30, 0))
+	r.Git("switch", "-q", "-c", "b1")
+	commits("b1", at(26, 4, 30, 0), at(26, 5, 30, 0), at(27, 3, 30, 0), at(27, 4, 30, 0), at(22, 10, 0, 0), at(22, 10, 0, 1))
+	r.Git("switch", "-q", "-c", "b2")
+	commits("b2", at(23, 18, 0, 0), at(23, 18, 0, 1), at(23, 18, 0, 2), at(24, 3, 30, 0), at(24, 4, 30, 0))
+	r.Git("switch", "-q", "-c", "b3")
+	commits("b3", at(25, 18, 0, 0), at(27, 5, 30, 0))
+	r.Git("push", "-q", "origin", "b1", "b2", "b3")
+	r.Git("switch", "-q", "main")
+
+	q := state.NewQueue()
+	snap := mustSync(t, r, &q, at(27, 20, 0, 0))
+	l, _ := snap.Lane("main")
+	if len(l.Commits) != 0 {
+		var ids []string
+		for _, c := range l.Commits {
+			ids = append(ids, c.Subject)
+		}
+		t.Fatalf("main's lane = %q, want none: every commit is on origin/b1", ids)
+	}
+}
