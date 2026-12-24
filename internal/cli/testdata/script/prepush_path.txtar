@@ -1,0 +1,75 @@
+# git runs the pre-push hook with the PATH of the program that pushes. The
+# catch-up timer runs with systemd's PATH and an IDE started from the desktop
+# with its own; both often lack the directory gitdrop was installed in
+# (~/go/bin after go install). The guard still runs there: due commits go,
+# commits dated later are refused. With gitdrop gone altogether the push
+# fails: the guard fails closed.
+
+# gitdrop is installed in ~/go/bin, which the shell has on PATH, and git is
+# elsewhere. Nothing else is on PATH, so no other gitdrop can be found.
+mkdir $HOME/go/bin $WORK/sysbin
+exec sh -c 'ln -s "$(command -v gitdrop)" "$HOME/go/bin/gitdrop" && ln -s "$(command -v git)" "$WORK/sysbin/git"'
+env PATH=$HOME/go/bin${:}$WORK/sysbin
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+cp .git/hooks/pre-push $WORK/current-hook
+
+# Older gitdrop wrote a hook that found gitdrop on PATH only, at first without
+# a checksum line. doctor and uninstall know such hooks as gitdrop's, and
+# setup replaces them with the current one.
+cp $WORK/old-hook .git/hooks/pre-push
+exec gitdrop doctor
+stdout '^ok    pre-push hook installed$'
+! stdout 'changed since'
+exec gitdrop setup
+cmp .git/hooks/pre-push $WORK/current-hook
+cp $WORK/oldest-hook .git/hooks/pre-push
+exec gitdrop uninstall
+stdout '^Removed pre-push hook'
+cp $WORK/oldest-hook .git/hooks/pre-push
+exec gitdrop setup
+cmp .git/hooks/pre-push $WORK/current-hook
+
+edit a.txt now
+exec gitdrop commit -qam now
+edit a.txt later
+exec gitdrop commit --date 2026-12-24 -qam later
+
+# The catch-up timer runs gitdrop by its full path, with a PATH that lacks
+# ~/go/bin. The guard runs anyway: the due commit goes, the later one waits.
+env PATH=$WORK/sysbin
+exec $HOME/go/bin/gitdrop push --all-due
+stdout '^main: pushed 1 commit to origin/main; 1 commit waits, next at 2026-12-24 00:00 UTC$'
+exec git --git-dir=$WORK/remote.git log -1 --format=%s main
+stdout '^now$'
+
+# Plain git push from a program without gitdrop on its PATH is guarded too.
+! exec git push -q origin main
+stderr 'refusing to push 1 commit scheduled for later:'
+
+# With gitdrop gone nothing can check the dates, so the push fails, even of a
+# commit that is due.
+env GITDROP_NOW=2026-12-24T00:00:00Z
+rm $HOME/go/bin/gitdrop
+! exec git push -q origin main
+stderr 'failed to push some refs'
+exec git --git-dir=$WORK/remote.git log -1 --format=%s main
+stdout '^now$'
+
+-- old-hook --
+#!/bin/sh
+# gitdrop-managed pre-push hook (remove with `gitdrop uninstall`)
+exec gitdrop __pre-push "$@"
+# gitdrop-sha256 de689b4e76cc1abfa673ff9ce3391bbcc1141a38cc74481a0e277370731d494f
+-- oldest-hook --
+#!/bin/sh
+# gitdrop-managed pre-push hook (remove with `gitdrop uninstall`)
+exec gitdrop __pre-push "$@"

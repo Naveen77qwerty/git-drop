@@ -35,8 +35,9 @@ func unitDir(opts Options) string {
 	return filepath.Join(opts.Home, ".config", "systemd", "user")
 }
 
-// gitdropPath is the absolute path the timer should run: the gitdrop on
-// PATH, else this executable.
+// gitdropPath is the absolute path the timer (and the pre-push hook, when
+// gitdrop is not on PATH) should run: the gitdrop on PATH, else this
+// executable.
 func gitdropPath() string {
 	if p, err := exec.LookPath("gitdrop"); err == nil {
 		if abs, err := filepath.Abs(p); err == nil {

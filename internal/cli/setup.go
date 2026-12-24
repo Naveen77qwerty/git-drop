@@ -36,16 +36,13 @@ func pathsFor(opts Options) (config.Paths, error) {
 }
 
 // hookScript is the managed pre-push hook. It runs gitdrop from PATH if it is
-// there (so an upgraded gitdrop is used), else the binary that installed it.
+// there (so an upgraded gitdrop is used), else the gitdrop setup found, by
+// absolute path: Git runs the hook with the PATH of whatever pushes, and the
+// catch-up timer's or an IDE's PATH often lacks gitdrop's directory.
 func hookScript() string {
-	bin := "gitdrop"
-	if _, err := exec.LookPath("gitdrop"); err != nil {
-		if self, err := os.Executable(); err == nil {
-			bin = self
-		}
-	}
 	body := "#!/bin/sh\n" + hookMarker + " (remove with `gitdrop uninstall`)\n" +
-		"exec " + shellQuote(bin) + " __pre-push \"$@\"\n"
+		"command -v gitdrop >/dev/null 2>&1 && exec gitdrop __pre-push \"$@\"\n" +
+		"exec " + shellQuote(gitdropPath()) + " __pre-push \"$@\"\n"
 	return body + hookSumPrefix + hookSum([]byte(body)) + "\n"
 }
 
