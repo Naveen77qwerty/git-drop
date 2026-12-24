@@ -180,6 +180,73 @@ git switch -q "$MAIN"; step push origin "$FEAT"`},
 ac b.txt 1 b; step push; mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; git fetch -q origin; ac c.txt 1 c; step push; step push`},
 	{name: "push-remote-push-refspec", remote: true, script: `git config remote.origin.push "refs/heads/$MAIN:refs/heads/$FEAT"; ac b.txt 1 b; step push; look ls-remote --heads origin "$FEAT"`},
 	{name: "plain-push-through-hook", remote: true, script: `ac b.txt 1 b; look push -q origin "$MAIN"`},
+	{name: "push-set-upstream-head", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; step push -u origin HEAD; look rev-parse --abbrev-ref "@{upstream}"`},
+	{name: "push-colon-delete", remote: true, script: `git push -q origin "HEAD:refs/heads/$FEAT" 2>/dev/null; git tag "$TAG"; git push -q origin "$TAG" 2>/dev/null
+step push origin ":$FEAT"; step push origin ":refs/tags/$TAG"; look ls-remote origin "$FEAT" "$TAG"`},
+	{name: "push-protected-branch", remote: true, script: `protect "$MAIN"; ac b.txt 1 b; step push; unprotect "$MAIN"; step push`},
+
+	// ---- git push options gitdrop passes on -------------------------------
+	{name: "push-porcelain-progress", remote: true, script: `ac b.txt 1 b; step push --porcelain; ac c.txt 1 c; step push --progress; ac d.txt 1 d; step push --no-progress -q`},
+	{name: "push-branches-flag", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; git switch -q "$MAIN"; ac c.txt 1 c; step push --branches`},
+	{name: "push-transport-options", remote: true, script: `ac b.txt 1 b; step push --thin --verify -4; ac c.txt 1 c; step push --no-thin --signed=if-asked
+ac d.txt 1 d; step push --no-signed --recurse-submodules=check`},
+	{name: "push-no-follow-tags", remote: true, script: `git config push.followTags true; ac b.txt 1 b; git tag -a "$TAG" -m release
+step push --no-follow-tags; look ls-remote --tags origin "$TAG"; ac c.txt 1 c; step push; look ls-remote --tags origin "$TAG"`},
+	{name: "push-repo-option", remote: true, script: `git init -q --bare "$ROOT/fork.git"; git remote add fork "$ROOT/fork.git"; ac b.txt 1 b
+step push --repo=fork; look -C "$ROOT/fork.git" log --format=%s "$MAIN"`},
+
+	// ---- branches, checkout and switch with a remote ------------------------
+	{name: "checkout-remote-branch", remote: true, script: `git push -q origin "HEAD:refs/heads/$FEAT" 2>/dev/null; git fetch -q
+step checkout "$FEAT"; look rev-parse --abbrev-ref "@{upstream}"; ac b.txt 1 b; step push`},
+	{name: "switch-remote-branch", remote: true, script: `git push -q origin "HEAD:refs/heads/$FEAT" 2>/dev/null; git fetch -q
+step switch "$FEAT"; ac b.txt 1 b; step push; step switch -; step switch -c "${FEAT}2" --track "origin/$FEAT"`},
+	{name: "branch-rename-with-upstream", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; git push -q -u origin "$FEAT" 2>/dev/null
+step branch -m "${FEAT}2"; ac c.txt 1 c; step push; step push -u origin "${FEAT}2"; look rev-parse --abbrev-ref "@{upstream}"`},
+	{name: "switch-orphan-push", remote: true, script: `step switch --orphan "${PREFIX}root"; c r.txt 1; step commit -m root; step push -u origin "${PREFIX}root"`},
+	{name: "switch-dirty-tree", script: `git switch -qc "$FEAT"; ac a.txt feat "feat a"; git switch -q "$MAIN"; put b.txt new
+step switch -c side; step switch "$MAIN"; put a.txt dirty; step switch "$FEAT"; step switch -m "$FEAT"; same status --short`},
+	{name: "checkout-paths-from-branch", script: `git switch -qc "$FEAT"; ac a.txt feat "feat a"; git switch -q "$MAIN"
+same checkout "$FEAT" -- a.txt; same restore --source "$FEAT~1" a.txt; same status --short`},
+
+	// ---- more fetch and pull -------------------------------------------------
+	{name: "fetch-all-remotes", remote: true, script: `git remote add second "$REMOTE"
+if [ -n "$REMOTE_URL" ]; then git config remote.second.fetch "+refs/heads/$PREFIX*:refs/remotes/second/$PREFIX*"; git config remote.second.tagOpt --no-tags; fi
+mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; step fetch --all; look branch -r`},
+	{name: "fetch-refspec-and-tag", remote: true, script: `mate git tag -a "$TAG" -m t; mate git push -q origin "$TAG" "HEAD:refs/heads/$FEAT" 2>/dev/null
+step fetch origin "refs/tags/$TAG:refs/tags/$TAG"; step fetch origin "$FEAT"; look rev-parse FETCH_HEAD; same fetch --dry-run`},
+	{name: "pull-squash", remote: true, script: `mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; step pull --squash; step commit -m "squashed pull"`},
+	{name: "pull-other-branch", remote: true, script: `git push -q origin "HEAD:refs/heads/$FEAT" 2>/dev/null
+mate git fetch -q origin "$FEAT"; mate git switch -q -c f FETCH_HEAD; mate ac f.txt 1 feat-work; mate git push -q origin "f:$FEAT" 2>/dev/null
+ac l.txt 1 local; step pull --no-rebase --no-edit origin "$FEAT"; step push`},
+	{name: "pull-rebase-merges", remote: true, script: `git config pull.rebase merges; git switch -qc side; ac s.txt 1 s; git switch -q "$MAIN"
+gat "@1797762000 +0000" merge -q --no-ff side -m "merge side"; mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; step pull; step push`},
+	{name: "pull-no-ff", remote: true, script: `mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; step pull --no-ff --no-edit; step push`},
+
+	// ---- squashing before a push ----------------------------------------------
+	{name: "squash-reset-soft-push", remote: true, script: `ac b.txt 1 b; ac c.txt 1 c; step reset --soft HEAD~2; step commit -m "b and c"; step push`},
+	{name: "squash-merge-push", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; ac c.txt 1 c; git switch -q "$MAIN"
+step merge --squash "$FEAT"; step commit -m "squash feature"; step push; step branch -D "$FEAT"`},
+	{name: "squash-pushed-then-lease", remote: true, script: `ac b.txt 1 b; git push -q 2>/dev/null; ac c.txt 1 c
+GIT_SEQUENCE_EDITOR="sed -i 2s/^pick/squash/" step rebase -i HEAD~2; step push; step push --force-with-lease`},
+	{name: "fixup-autosquash-push", remote: true, script: `ac b.txt 1 b; c b.txt 2; step commit --fixup HEAD; GIT_SEQUENCE_EDITOR=true step rebase -i --autosquash "origin/$MAIN"; step push`},
+
+	// ---- pull requests merged on the remote (GitHub, or a merger's clone) ------
+	{name: "pr-squash-merge", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; ac c.txt 1 c; git push -q -u origin "$FEAT" 2>/dev/null; git switch -q "$MAIN"
+pr_merge squash "$FEAT" "$MAIN"; step pull; step fetch --prune; timer; look branch -a; step branch -d "$FEAT"; step branch -D "$FEAT"`},
+	{name: "pr-rebase-merge", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; ac c.txt 1 c; git push -q -u origin "$FEAT" 2>/dev/null; git switch -q "$MAIN"
+pr_merge rebase "$FEAT" "$MAIN"; step pull; step fetch --prune; timer; look branch -a; step branch -d "$FEAT"; step branch -D "$FEAT"`},
+	{name: "pr-merge-commit", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; ac c.txt 1 c; git push -q -u origin "$FEAT" 2>/dev/null; git switch -q "$MAIN"
+pr_merge merge "$FEAT" "$MAIN"; step pull; step fetch --prune; timer; look branch -a; step branch -d "$FEAT"`},
+	{name: "pr-stacked-after-squash", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; git push -q -u origin "$FEAT" 2>/dev/null
+git switch -qc "${FEAT}2"; ac c.txt 1 c; git push -q -u origin "${FEAT}2" 2>/dev/null
+pr_merge squash "$FEAT" "$MAIN"; step fetch --prune; step rebase --onto "origin/$MAIN" "$FEAT" "${FEAT}2"; step push --force-with-lease; timer; look branch -vv`},
+	{name: "pr-update-branch", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; git push -q -u origin "$FEAT" 2>/dev/null
+git switch -q "$MAIN"; ac c.txt 1 c; git push -q origin "$MAIN" 2>/dev/null; git switch -q "$FEAT"
+pr_update "$FEAT" "$MAIN"; ac d.txt 1 d; step push; step pull --no-rebase --no-edit; step push; timer`},
+	{name: "pr-head-ref", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; git push -q origin "$FEAT" 2>/dev/null; N=$(pr_open "$FEAT" "$MAIN"); git switch -q "$MAIN"
+step fetch origin "pull/$N/head:${PREFIX}pr"; step switch "${PREFIX}pr"; look log --format=%s -1`},
+	{name: "revert-pr-merge", remote: true, script: `git switch -qc "$FEAT"; ac b.txt 1 b; git push -q -u origin "$FEAT" 2>/dev/null; git switch -q "$MAIN"
+pr_merge merge "$FEAT" "$MAIN"; step pull; step revert -m 1 --no-edit HEAD; step push`},
 
 	// ---- fetch, clone, remotes ------------------------------------------
 	{name: "fetch", remote: true, script: `mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; same fetch -q; look log --format=%s "origin/$MAIN"`},

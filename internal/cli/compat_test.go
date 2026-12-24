@@ -49,6 +49,16 @@ type compatCase struct {
 //	ac FILE TEXT MSG   write, add and commit with a fixed date (plain git)
 //	c FILE TEXT        write and add
 //	mate ARGS          run ARGS in a teammate's clone of the remote
+//	pr_merge HOW HEAD BASE   merge HEAD into BASE on the remote (squash,
+//	                   merge or rebase), then delete HEAD there
+//	pr_update HEAD BASE      GitHub's "Update branch": merge BASE into HEAD
+//	pr_open HEAD BASE  open a pull request; print its number
+//	protect BRANCH, unprotect BRANCH   make the remote refuse pushes to BRANCH
+//	timer              gitdrop's catch-up timer (push --all-due); nothing
+//	                   for plain Git, so it must change nothing Git would not
+//
+// The pull request helpers call GitHub's API when the remote is on GitHub,
+// and otherwise do the same to the refs from a clone of the local remote.
 //
 // To run the remote cases against a real repository:
 //
@@ -60,6 +70,13 @@ type compatCase struct {
 func TestGitCompat(t *testing.T) {
 	remote := os.Getenv("GITDROP_COMPAT_REMOTE")
 	run := strconv.FormatInt(time.Now().Unix()%1679616, 36)
+	// gitdrop's clock: 10:00 UTC on 22 December 2026. GitHub dates its own
+	// merges by the real clock, so against GitHub the clock runs ahead of it;
+	// otherwise a commit on top of a GitHub merge would be "scheduled later".
+	clock := int64(1797933600)
+	if remote != "" {
+		clock = max(clock, time.Now().Unix()+3600)
+	}
 	if remote != "" {
 		t.Cleanup(func() { deleteCompatRefs(t, remote, "gdc-"+run+"-") })
 	}
@@ -87,10 +104,10 @@ func TestGitCompat(t *testing.T) {
 			t.Parallel()
 			var gp, dp string
 			if remote != "" {
-				gp, dp = "gdc-"+run+"-g-"+c.name+"-", "gdc-"+run+"-d-"+c.name+"-"
+				gp, dp = compatPrefix(run, "g", c.name), compatPrefix(run, "d", c.name)
 			}
-			g := runCompatSide(t, c, "git", remote, gp)
-			d := runCompatSide(t, c, "gitdrop", remote, dp)
+			g := runCompatSide(t, c, "git", remote, gp, clock)
+			d := runCompatSide(t, c, "gitdrop", remote, dp, clock)
 			if g.transcript != d.transcript {
 				t.Errorf("the steps went differently\n--- git\n%s--- gitdrop\n%s", g.transcript, d.transcript)
 			}
@@ -125,7 +142,7 @@ type compatRun struct {
 	codes                     []string
 }
 
-func runCompatSide(t *testing.T, c compatCase, g, remote, prefix string) compatRun {
+func runCompatSide(t *testing.T, c compatCase, g, remote, prefix string, clock int64) compatRun {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), g)
 	home := filepath.Join(root, ".home")
@@ -157,7 +174,7 @@ func runCompatSide(t *testing.T, c compatCase, g, remote, prefix string) compatR
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(home, ".gitconfig"),
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true", "GIT_PAGER=cat", "PAGER=cat",
 		"TZ=UTC", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0",
-		"G=" + g, "ROOT=" + root, "REMOTE_URL=" + remote,
+		"G=" + g, "ROOT=" + root, "REMOTE_URL=" + remote, "CLOCK0=" + strconv.FormatInt(clock, 10),
 		"PREFIX=" + prefix, "MAIN=" + prefix + "main", "FEAT=" + prefix + "feature", "TAG=" + prefix + "v1",
 	}
 	if remote != "" {
@@ -198,7 +215,7 @@ func runCompatSide(t *testing.T, c compatCase, g, remote, prefix string) compatR
 const compatPrelude = `set -eu
 T="$ROOT/.transcript"; C="$ROOT/.codes"; P="$ROOT/.probes"; OUT="$ROOT/.out"
 : > "$T"; : > "$C"; : > "$P"
-CLOCK=1797933600
+CLOCK=$CLOCK0
 AT=1797760800
 tick() { CLOCK=$((CLOCK + 60)); GITDROP_NOW=$(date -u -d "@$CLOCK" +%Y-%m-%dT%H:%M:%SZ); export GITDROP_NOW; }
 gat() { local d=$1; shift; GIT_AUTHOR_DATE="$d" GIT_COMMITTER_DATE="$d" git "$@"; }
@@ -266,6 +283,82 @@ _refuse() {
 }
 refuse() { _refuse accept "$@"; }
 both_refuse() { _refuse refuse "$@"; }
+timer() {
+	tick
+	if [ "$G" = gitdrop ]; then
+		local code=0; gitdrop push --all-due > "$OUT" 2>&1 || code=$?
+		{ printf '$ gitdrop push --all-due -> %s\n' "$code"; cat "$OUT"; } >> "$P"
+	fi
+}
+GH_REPO=; case "$REMOTE_URL" in https://github.com/*) GH_REPO=${REMOTE_URL#https://github.com/}; GH_REPO=${GH_REPO%.git} ;; esac
+api() {
+	local tok; tok=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | sed -n 's/^password=//p')
+	curl -sS --fail-with-body -X "$1" -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+		"https://api.github.com/repos/$GH_REPO$2" ${3:+--data "$3"}
+}
+remote_tip() { git ls-remote origin "refs/heads/$1" | cut -f1; }
+pr_open() {
+	if [ -n "$GH_REPO" ]; then
+		api POST /pulls "$(printf '{"title":"compat %s","head":"%s","base":"%s"}' "$1" "$1" "$2")" | jq -r .number
+	else
+		local n; n=$(( $(git ls-remote origin 'refs/pull/*' | wc -l) + 1 ))
+		git push -q origin "refs/heads/$1:refs/pull/$n/head" 2>/dev/null; echo "$n"
+	fi
+}
+merger() {
+	local m="$ROOT/merger"; AT=$((AT + 60))
+	rm -rf "$m"; git clone -q --no-tags "$REMOTE" "$m" 2>/dev/null; git -C "$m" config user.name Merger
+}
+pr_merge() {
+	local how=$1 head=$2 base=$3 m="$ROOT/merger" body i n
+	if [ -n "$GH_REPO" ]; then
+		n=$(pr_open "$head" "$base")
+		body='{"merge_method":"rebase"}'
+		if [ "$how" != rebase ]; then body=$(printf '{"merge_method":"%s","commit_title":"%s %s","commit_message":"done on the remote"}' "$how" "$how" "$head"); fi
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			if api PUT "/pulls/$n/merge" "$body" > /dev/null 2>&1; then break; fi
+			if [ "$i" = 10 ]; then echo "pull request $n would not merge" >&2; return 1; fi
+			sleep 3
+		done
+		api DELETE "/git/refs/heads/$head" > /dev/null
+		return
+	fi
+	merger; git -C "$m" switch -q "$base"
+	case $how in
+	squash) git -C "$m" merge -q --squash "origin/$head" > /dev/null; gat "@$AT +0000" -C "$m" commit -q -m "$how $head" -m "done on the remote" ;;
+	merge) gat "@$AT +0000" -C "$m" merge -q --no-ff -m "$how $head" -m "done on the remote" "origin/$head" ;;
+	rebase) git -C "$m" switch -q -c rebased "origin/$head"; GIT_COMMITTER_DATE="@$AT +0000" git -C "$m" rebase -q --force-rebase "$base"
+		git -C "$m" switch -q "$base"; git -C "$m" merge -q --ff-only rebased ;;
+	esac
+	git -C "$m" push -q origin "$base" ":refs/heads/$head" 2>/dev/null
+}
+pr_update() {
+	local head=$1 base=$2 m="$ROOT/merger" n old i
+	if [ -n "$GH_REPO" ]; then
+		n=$(pr_open "$head" "$base"); old=$(remote_tip "$head")
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			if api PUT "/pulls/$n/update-branch" '{}' > /dev/null 2>&1; then break; fi
+			sleep 3
+		done
+		for i in $(seq 1 40); do
+			if [ "$(remote_tip "$head")" != "$old" ]; then return; fi
+			sleep 2
+		done
+		echo "pull request $n was not updated" >&2; return 1
+	fi
+	merger; git -C "$m" switch -q "$head"
+	gat "@$AT +0000" -C "$m" merge -q --no-ff -m "Merge branch '$base' into $head" "origin/$base"
+	git -C "$m" push -q origin "$head" 2>/dev/null
+}
+protect() {
+	if [ -n "$GH_REPO" ]; then
+		api PUT "/branches/$1/protection" '{"required_status_checks":null,"enforce_admins":true,"required_pull_request_reviews":{"required_approving_review_count":1},"restrictions":null}' > /dev/null
+	else
+		printf '#!/bin/sh\nwhile read o n r; do [ "$r" = refs/heads/%s ] && { echo "protected branch hook declined" >&2; exit 1; }; done; exit 0\n' "$1" > "$ROOT/remote.git/hooks/pre-receive"
+		chmod +x "$ROOT/remote.git/hooks/pre-receive"
+	fi
+}
+unprotect() { if [ -n "$GH_REPO" ]; then api DELETE "/branches/$1/protection" > /dev/null; else rm -f "$ROOT/remote.git/hooks/pre-receive"; fi; }
 `
 
 // compatSetup gives both runs the same start: a repository on $MAIN with one
@@ -288,7 +381,11 @@ git push -q -u origin "$MAIN" 2>/dev/null
 if [ "$G" = gitdrop ]; then gitdrop setup > /dev/null; fi
 `
 
-var hexRe = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+var (
+	hexRe = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+	// Pull request numbers differ between the runs on GitHub.
+	pullRe = regexp.MustCompile(`pull/[0-9]+/`)
+)
 
 // normalizer makes the two runs' text comparable: paths, the remote URL,
 // the run's name prefix and commit IDs (which differ because dates do).
@@ -301,6 +398,7 @@ func normalizer(root, remote, prefix string) func(string) string {
 		if prefix != "" {
 			s = strings.ReplaceAll(s, prefix, "")
 		}
+		s = pullRe.ReplaceAllString(s, "pull/N/")
 		return hexRe.ReplaceAllString(s, "<id>")
 	}
 }
@@ -314,7 +412,9 @@ type compatCommit struct {
 
 // compatState describes a run's end state in date-free lines. A commit is
 // named by a hash of its tree, message, author, committer and parents' names,
-// so the same history gets the same names in both runs.
+// so the same history gets the same names in both runs. Names and object IDs
+// that do not depend on dates start with a capital letter (C, T, B, W), so the
+// normalizer, which hides the date-dependent commit IDs, leaves them alone.
 func compatState(t *testing.T, env []string, root, prefix string, github bool) string {
 	t.Helper()
 	repo := filepath.Join(root, "repo")
@@ -323,20 +423,20 @@ func compatState(t *testing.T, env []string, root, prefix string, github bool) s
 		gitTry(env, repo, "fetch", "-q", "--no-tags", "origin",
 			"+refs/heads/"+prefix+"*:refs/compat-remote/heads/*", "+refs/tags/"+prefix+"*:refs/compat-remote/tags/*")
 	}
-	commits := compatCommits(t, env, repo)
+	commits := compatCommits(t, env, repo, root, prefix)
 	canon := canonIDs(commits)
 	lines = append(lines, refLines(t, env, repo, "", commits, canon, true)...)
 	if github {
 		lines = append(lines, refLines(t, env, repo, "remote ", commits, canon, false)...)
 	} else {
 		bare := filepath.Join(root, "remote.git")
-		bc := compatCommits(t, env, bare)
+		bc := compatCommits(t, env, bare, root, prefix)
 		lines = append(lines, refLines(t, env, bare, "remote ", bc, canonIDs(bc), false)...)
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func compatCommits(t *testing.T, env []string, dir string) map[string]compatCommit {
+func compatCommits(t *testing.T, env []string, dir, root, prefix string) map[string]compatCommit {
 	t.Helper()
 	out := gitMust(t, env, dir, "log", "--all", "--format=%H%x1f%T%x1f%P%x1f%an <%ae> / %cn <%ce>%x1f%B%x1e")
 	commits := map[string]compatCommit{}
@@ -345,7 +445,13 @@ func compatCommits(t *testing.T, env []string, dir string) map[string]compatComm
 		if len(f) < 5 {
 			continue
 		}
-		commits[f[0]] = compatCommit{tree: f[1], parents: strings.Fields(f[2]), who: f[3], msg: f[4]}
+		// Messages can name the run's own paths ("Merge branch 'main' of
+		// <remote>") and, on GitHub, its prefixed branch names.
+		msg := strings.ReplaceAll(f[4], root, "$ROOT")
+		if prefix != "" {
+			msg = strings.ReplaceAll(msg, prefix, "")
+		}
+		commits[f[0]] = compatCommit{tree: f[1], parents: strings.Fields(f[2]), who: f[3], msg: msg}
 	}
 	return commits
 }
@@ -366,7 +472,7 @@ func canonIDs(commits map[string]compatCommit) map[string]string {
 			ps[i] = name(p)
 		}
 		sum := sha1.Sum([]byte(c.tree + "\x00" + strings.Join(ps, ",") + "\x00" + c.who + "\x00" + hexRe.ReplaceAllString(c.msg, "<id>")))
-		ids[h] = "c" + hex.EncodeToString(sum[:])[:7]
+		ids[h] = "C" + hex.EncodeToString(sum[:])[:7]
 		return ids[h]
 	}
 	for h := range commits {
@@ -430,7 +536,7 @@ func refLines(t *testing.T, env []string, dir, label string, commits map[string]
 				ps[i] = canon[p]
 			}
 			subject, _, _ := strings.Cut(c.msg, "\n")
-			cl = append(cl, fmt.Sprintf("%scommit %s <- [%s] tree %.7s by %s: %s", label, canon[h], strings.Join(ps, " "), c.tree, c.who, subject))
+			cl = append(cl, fmt.Sprintf("%scommit %s <- [%s] tree T%.7s by %s: %s", label, canon[h], strings.Join(ps, " "), c.tree, c.who, subject))
 			names[canon[h]]++
 		}
 		sort.Strings(cl)
@@ -455,7 +561,9 @@ func refLines(t *testing.T, env []string, dir, label string, commits map[string]
 	}
 	for _, l := range strings.Split(strings.TrimRight(gitMust(t, env, dir, "ls-files", "-s"), "\n"), "\n") {
 		if l != "" {
-			lines = append(lines, "index "+l)
+			meta, path, _ := strings.Cut(l, "\t") // "<mode> <blob> <stage>", the path
+			f := strings.Fields(meta)
+			lines = append(lines, fmt.Sprintf("index %s B%s %s %s", f[0], f[1], f[2], path))
 		}
 	}
 	for _, l := range strings.Split(strings.TrimRight(gitMust(t, env, dir, "status", "--porcelain=v1", "-uall"), "\n"), "\n") {
@@ -466,7 +574,7 @@ func refLines(t *testing.T, env []string, dir, label string, commits map[string]
 	idx := filepath.Join(t.TempDir(), "index")
 	wenv := append(append([]string{}, env...), "GIT_INDEX_FILE="+idx)
 	gitMust(t, wenv, dir, "add", "-A")
-	lines = append(lines, "worktree "+strings.TrimSpace(gitMust(t, wenv, dir, "write-tree")))
+	lines = append(lines, "worktree W"+strings.TrimSpace(gitMust(t, wenv, dir, "write-tree")))
 	for _, f := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"} {
 		p := strings.TrimSpace(gitMust(t, env, dir, "rev-parse", "--git-path", f))
 		if !filepath.IsAbs(p) {
@@ -568,6 +676,25 @@ func credentialEnv() []string {
 		}
 	}
 	return env
+}
+
+// compatPrefix names one side's branches and tags on a shared remote. The
+// dot ends the case name: with a dash, "fetch" would also own the refs of
+// "fetch-prune".
+func compatPrefix(run, side, name string) string {
+	return "gdc-" + run + "-" + side + "-" + name + "."
+}
+
+// TestCompatPrefixesDistinct: a case reads and fetches the remote's refs by
+// its prefix, so no case's refs may fall under another case's prefix.
+func TestCompatPrefixesDistinct(t *testing.T) {
+	for _, a := range compatCases {
+		for _, b := range compatCases {
+			if a.name != b.name && strings.HasPrefix(compatPrefix("r", "d", b.name), compatPrefix("r", "d", a.name)) {
+				t.Errorf("the refs of %s fall under the prefix of %s", b.name, a.name)
+			}
+		}
+	}
 }
 
 // deleteCompatRefs removes the branches and tags a run made on a real remote.
