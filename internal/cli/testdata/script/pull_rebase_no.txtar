@@ -1,0 +1,34 @@
+# --rebase takes Git's boolean values too: --rebase=no, =off, =0 and =false
+# all mean a merging pull, whose merge commit gitdrop dates after the local
+# commits. Read as a rebase, the pull ran as plain git pull and the merge
+# was dated now, before the local commit it merges.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+cd $WORK
+exec git clone -q remote.git other
+cd other
+edit o.txt other
+exec git add o.txt
+gitat 2026-12-22T09:00:00Z commit -qm 'from elsewhere'
+exec git push -q origin main
+
+cd $WORK/repo
+edit l.txt local
+exec git add l.txt
+exec gitdrop commit --date 2026-12-23 -qm 'local for tomorrow'
+exec gitdrop pull -q --rebase=no --no-edit
+exec git log -1 --format='%s|%ad' --date=iso-strict
+stdout '^Merge branch .main. of .*\|2026-12-23T00:00:01Z$'
+
+exec git reset -q --hard HEAD^1
+exec gitdrop pull -q --rebase=OFF --no-edit
+exec git log -1 --format='%s|%ad' --date=iso-strict
+stdout '^Merge branch .main. of .*\|2026-12-23T00:00:01Z$'

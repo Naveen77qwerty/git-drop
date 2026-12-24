@@ -290,9 +290,17 @@ func pullRebases(s *session, args []string) bool {
 	for i := len(args) - 1; i >= 0; i-- {
 		a := args[i]
 		switch {
-		case a == "--no-rebase" || a == "--rebase=false":
+		case a == "--no-rebase":
 			return false
-		case a == "-r" || a == "--rebase" || strings.HasPrefix(a, "--rebase="):
+		case a == "-r" || a == "--rebase":
+			return true
+		case strings.HasPrefix(a, "--rebase="):
+			// Git's false values for an option's argument; anything else
+			// (true, merges, interactive, ...) rebases.
+			switch strings.ToLower(strings.TrimPrefix(a, "--rebase=")) {
+			case "", "false", "no", "off", "0":
+				return false
+			}
 			return true
 		}
 	}
