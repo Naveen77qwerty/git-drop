@@ -1,0 +1,37 @@
+# A --fixup or --squash commit takes no slot: its "fixup! " or "squash! "
+# subject keeps it out of the count until autosquash folds it in. If its
+# subject is edited into a normal one, it is still a commit made without a
+# slot, so it is recorded as forced (not counted), like `gitdrop force`.
+# Before, it counted with no slot, and the day went over its limit.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec gitdrop limit 1
+edit a.txt one
+exec gitdrop commit -qam one
+
+chmod 0755 $WORK/reword
+env GIT_EDITOR=$WORK/reword
+edit a.txt two
+exec gitdrop commit -qa -e --squash=HEAD
+exec git log --format=%s -1
+stdout '^reworded$'
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 1 of 1 counted, 0 left'
+
+# The same when the subject is changed later with --amend.
+env GIT_EDITOR=true
+edit a.txt three
+exec gitdrop commit -qa --fixup=HEAD
+exec gitdrop commit -q --amend -m 'amended-normal'
+exec git log --format=%s -1
+stdout '^amended-normal$'
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 1 of 1 counted, 0 left'
+
+-- reword --
+#!/bin/sh
+sed -i '1s/.*/reworded/' "$1"

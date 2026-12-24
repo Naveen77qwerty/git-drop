@@ -285,6 +285,12 @@ func scheduledCommit(s *session, sc scheduled) error {
 				}
 				e.State, e.PID, e.CommitID, e.Key = state.EntryQueued, 0, c.ID, queue.KeyOf(c)
 				e.ScheduledAt, e.UpdatedAt = c.Latest().UTC(), s.now
+				// A fixup takes no slot. One whose subject was edited
+				// into a normal one would count all the same: it is a
+				// commit made past the limit, like a forced one.
+				if sc.kind == state.KindFixup && !queue.Exempt(c.Subject) {
+					e.Forced = true
+				}
 				if sc.replaces {
 					supersede(&q, oldHead, s.now)
 				}
@@ -455,6 +461,9 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 			for i := range q.Entries {
 				if e := &q.Entries[i]; e.State == state.EntryQueued && e.CommitID == old.ID {
 					e.CommitID, e.Key, e.ScheduledAt, e.UpdatedAt = c.ID, queue.KeyOf(c), c.Latest().UTC(), s.now
+					if e.Kind == state.KindFixup && !queue.Exempt(c.Subject) {
+						e.Forced = true // see scheduledCommit
+					}
 				}
 			}
 		}
