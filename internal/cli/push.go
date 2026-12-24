@@ -234,6 +234,11 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 				// remote branch, so they look outgoing; the timer must not
 				// re-create the branch the remote deleted.
 				fmt.Fprintf(s.opts.Out, "%s: %s/%s is gone (deleted on the remote); not pushed\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
+			case f.allDue && l.Remote != "" && pushRefspecs(s, l.Remote):
+				// remote.<name>.push sends pushes elsewhere (Gerrit's
+				// refs/for/main, a review step); the timer pushes straight
+				// to the branch, so it must not push there at all.
+				fmt.Fprintf(s.opts.Out, "%s: %s maps pushes through remote.%s.push; not pushed (run gitdrop push)\n", l.Branch.Name, l.Remote, l.Remote)
 			default:
 				lanes = append(lanes, l)
 			}
@@ -438,6 +443,13 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 	}
 	fmt.Fprintln(out, msg)
 	return 0, nil
+}
+
+// pushRefspecs reports whether remote has remote.<name>.push refspecs, or
+// they cannot be read.
+func pushRefspecs(s *session, remote string) bool {
+	_, ok, err := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, "remote."+remote+".push")
+	return ok || err != nil
 }
 
 // remoteBehind reports whether remote's dest, as its remote-tracking ref

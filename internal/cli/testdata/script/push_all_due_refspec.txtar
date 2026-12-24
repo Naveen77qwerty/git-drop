@@ -1,0 +1,25 @@
+# The timer pushes each branch straight to its remote branch. A remote with
+# remote.<name>.push refspecs (Gerrit's refs/heads/main:refs/for/main, a
+# review step) wants pushes to go elsewhere, so the timer leaves its
+# branches alone and says why; `gitdrop push` follows the refspecs, as git
+# push does. (`push --all` ignores them, as `git push --all` does.)
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git config remote.origin.push refs/heads/main:refs/for/main
+edit a.txt due
+gitat 2026-12-20T09:00:00Z commit -qam due
+exec gitdrop queue
+cd $WORK
+
+exec gitdrop push --all-due
+stdout '^main: origin maps pushes through remote.origin.push; not pushed \(run gitdrop push\)$'
+! stderr .
+exec git --git-dir=remote.git log --format=%s -1 main
+stdout '^base$'
