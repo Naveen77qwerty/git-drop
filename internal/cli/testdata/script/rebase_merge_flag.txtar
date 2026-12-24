@@ -1,0 +1,27 @@
+# For rebase, -m is --merge and takes no value. Read as commit's -m, it hid
+# the branch named after it, so gitdrop checked the upstream instead: an
+# upstream the branch already contains made the rebase look like a no-op,
+# and the replayed commit took the time of the rebase as its committer date.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git branch base
+
+exec git switch -qc topic
+edit t.txt 1
+exec git add t.txt
+gitat 2026-12-20T09:00:00Z commit -qm topic
+exec git branch -u base
+
+exec git switch -q main
+edit m.txt 1
+exec git add m.txt
+gitat 2026-12-21T09:00:00Z commit -qm 'main moved'
+
+exec git switch -q topic
+exec gitdrop rebase -m main
+exec git log -1 --format='%s|%ad|%cd' --date=iso-strict
+stdout '^topic\|2026-12-20T09:00:00Z\|2026-12-20T09:00:00Z$'

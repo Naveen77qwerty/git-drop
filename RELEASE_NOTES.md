@@ -74,6 +74,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **`--no-push-option -o x` sent no push option**, and `--no-follow-tags --follow-tags` followed no tags: gitdrop reordered them. They now reach Git in the order given.
 - **`gitdrop merge -` and a bare `gitdrop merge` could date the merge before its other side.** That side now sets the floor too.
 - **`doctor` said `ok` for an old pre-push hook** that the timer could not run (it finds gitdrop on PATH only). It now says to run `gitdrop setup`.
+- **`gitdrop rebase -m main` could date every replayed commit now.** `-m` was read as taking a value, so gitdrop took the rebase for a no-op and left out `--committer-date-is-author-date`. Only options known to change nothing can make a rebase a no-op now.
 
 ### Known limits
 

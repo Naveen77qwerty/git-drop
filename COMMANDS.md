@@ -461,7 +461,10 @@ gitdrop rebase --continue | --skip | --abort | --quit | --edit-todo
 - Queue entries follow their commits to the new IDs. The author, time and
   subject identify them.
 - A rebase with nothing to do leaves the commits alone, as Git does. A plain
-  `--committer-date-is-author-date` would rewrite every commit anyway.
+  `--committer-date-is-author-date` would rewrite every commit anyway. Only
+  a rebase with no options beyond `-q`, `-v`, `-n`, `--stat`, `-m`,
+  `--apply`, `--[no-]verify` and `--[no-]autostash` can count as nothing to
+  do; with any other option gitdrop lets Git decide, and keeps the times.
 
 **Use it when** you replay your commits onto a newer base, clean up history
 with `-i`, or fold in fixups. Every form works: `--onto`, `-i` (drop, reword,
@@ -1263,7 +1266,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 70.
+[plan.md](plan.md) lists them as decisions 43 to 71.
 
 **Run it yourself**
 

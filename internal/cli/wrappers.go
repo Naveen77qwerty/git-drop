@@ -141,18 +141,34 @@ with nothing to do leaves the commits alone. --ignore-date is refused.`,
 		})
 }
 
+// noopRebaseOptions are the rebase options that take no value and change
+// neither which commits are replayed nor how.
+var noopRebaseOptions = map[string]bool{
+	"-q": true, "--quiet": true, "-v": true, "--verbose": true,
+	"-n": true, "--no-stat": true, "--stat": true,
+	"-m": true, "--merge": true, "--apply": true,
+	"--verify": true, "--no-verify": true, "--autostash": true, "--no-autostash": true,
+}
+
 // rebaseIsNoop reports whether git rebase with args would only say "Current
 // branch is up to date": a plain rebase onto a commit the branch already
 // contains. --committer-date-is-author-date implies --force-rebase, which
 // would then rewrite every commit for nothing (new IDs, so a pushed branch
-// would need a force push), so gitdrop leaves the flag out.
+// would need a force push), so gitdrop leaves the flag out. Any option
+// outside noopRebaseOptions (an abbreviation, a cluster, one that takes a
+// value, "-" for the previous branch) counts as work, so a rebase that
+// replays commits is never taken for a no-op and dated now.
 func rebaseIsNoop(s *session, args []string) bool {
-	if hasAny(args, "-i", "--interactive", "--onto", "--root", "-x", "--exec", "-f", "--force-rebase",
-		"--no-ff", "--signoff", "--autosquash") {
-		return false
+	var revs []string
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			revs = append(revs, a)
+		} else if !noopRebaseOptions[a] {
+			return false
+		}
 	}
 	upstream, branch := "@{upstream}", "HEAD"
-	if revs := positional(args); len(revs) > 0 {
+	if len(revs) > 0 {
 		upstream = revs[0]
 		if len(revs) > 1 {
 			branch = revs[1]
