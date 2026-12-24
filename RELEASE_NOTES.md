@@ -76,6 +76,7 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 - **`doctor` said `ok` for an old pre-push hook** that the timer could not run (it finds gitdrop on PATH only). It now says to run `gitdrop setup`.
 - **`gitdrop rebase -m main` could date every replayed commit now.** `-m` was read as taking a value, so gitdrop took the rebase for a no-op and left out `--committer-date-is-author-date`. Only options known to change nothing can make a rebase a no-op now.
 - **`commit -z` was taken for a commit.** Git reads `-z` as `--porcelain`, a dry run; so does gitdrop now. A fuzz test now runs random `commit` command lines through gitdrop's parser and through Git and fails when they disagree.
+- **`gitdrop uninstall` in a `cp -r` copy unregistered the original**, so the timer stopped pushing it, and `--purge` deleted the original's queue. Uninstall in a copy is refused now.
 
 ### Known limits
 
@@ -92,9 +93,10 @@ Pull requests merged by GitHub itself (squash, rebase, merge commit, "Update bra
 ### Verification
 
 - **Git as the judge.** `TestGitCompat` runs 194 scenarios as `git` and as `gitdrop` and compares them, commits by content and identity. All pass locally, and the 67 remote ones, pull requests merged by GitHub included, pass against a GitHub repository. [COMMANDS.md](COMMANDS.md) lists the scenarios behind each command.
-- **Tests.** Unit tests, plus 59 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`. Statement coverage is 86.8% across all packages, and 100% in `internal/schedule`.
+- **Tests.** Unit tests, plus 65 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`. Statement coverage was 86.8% across all packages on 2026-12-24, and 100% in `internal/schedule`.
+- **Commit options fuzzed against Git.** `FuzzParseCommitAgreesWithGit` runs random `commit` command lines (exact, abbreviated and negated options, values that look like options) through gitdrop's parser and through `git commit`, and fails when they disagree on whether a commit is made, amends, or is a fixup. About 30,000 lines found one difference (`-z`), now fixed.
 - **Random-history test.** It drives commits, amends, rebases, merges, resets, pushes and remote divergence against an independent model of the rules. Each seed uses its own time zones. The latest run, with every action including remote divergence, was 20 seeds × 150 steps: 0 violations. One sample seed made 759 rule checks, 5 teammate pushes and 4 divergence resolutions.
-- **Concurrency test.** Six worktrees commit at once and never exceed the shared limit. It passed 5 runs out of 5.
+- **Concurrency tests.** Six worktrees commit at once and never exceed the shared limit (5 runs out of 5). Eight commands starting at once in each of five new repositories agree on one ID per repository.
 - **Offline run.** A full session (setup, limit, commit past the limit, queue, plan, push, hook refusal, doctor, uninstall) passed in a network namespace with no interfaces up.
 - **Real GitHub repository.** The check used a test account's repository, with GitHub's API as the judge:
   - Only due commits arrived, with their SHAs and `+0530` dates intact.

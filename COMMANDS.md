@@ -1058,7 +1058,11 @@ question). Commits are never touched: scheduled commits keep their dates.
 **Edge cases.** If gitdrop's hook was edited since gitdrop wrote it,
 uninstall leaves it in place and says so (`Left pre-push hook ... alone: it
 was changed since gitdrop wrote it`); `--force-hooks` removes it anyway. A
-hook gitdrop did not write is never touched.
+hook gitdrop did not write is never touched. In a `cp -r` copy of a
+registered repository, uninstall is refused: the copy shares the original's
+id, so it would unregister the original and, with `--purge`, delete its
+queue. Run it in the original, or give the copy its own id first with
+`git config --unset gitdrop.id`.
 
 **When it does not work**
 
@@ -1220,9 +1224,12 @@ against real GitHub repositories: first a test account's, then a public
 scratch repository where GitHub itself merged the pull requests (squash,
 rebase, merge commit, "Update branch") and enforced branch protection. They
 used per-run ref names, ran in parallel, and each run deleted its refs and
-pull-request branches afterwards. The last full run passed 66 of 67: once,
-`pull-merge`'s plain `git pull` from GitHub exited 1, and three reruns of it
-and its two neighbours passed.
+pull-request branches afterwards. The last full run, on 2026-12-25 after
+the audit fixes, passed 66 of 67: `pr-head-ref`'s plain `git fetch` of
+`pull/<n>/head` ran before GitHub had created that ref, on the `git` side,
+so it was not a gitdrop difference. The harness now waits for the ref, and
+all seven pull-request scenarios then passed. An earlier run had one such
+miss too, in `pull-merge`'s plain `git pull`, and reruns passed.
 
 **Two flaws in the test itself, found and fixed on 2026-12-24.** Its state
 snapshot replaced every hex string with `H`, which also erased the commit,
@@ -1266,7 +1273,7 @@ with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
 during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 72.
+[plan.md](plan.md) lists them as decisions 43 to 73.
 
 **Run it yourself**
 

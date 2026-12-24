@@ -1,0 +1,32 @@
+# A cp -r copy shares the original's gitdrop.id. uninstall in the copy took
+# the original's registry entry with it, so the timer stopped pushing the
+# original, and --purge deleted the original's queue. It is refused now.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+exec gitdrop limit 1
+exec gitdrop commit -qm base
+edit a.txt two
+exec gitdrop commit --date 2026-12-23 -qam two
+
+cd $WORK
+exec cp -r repo copy
+cd copy
+! exec gitdrop uninstall --purge --yes
+stderr 'a copy of .*repo'
+stderr 'git config --unset gitdrop.id'
+
+cd $WORK
+exec gitdrop push --all-due
+stdout '== .*repo$'
+cd repo
+exec gitdrop queue
+stdout 'waiting .*two'
+
+# A linked worktree is the same repository: uninstall there works.
+exec git worktree add -q ../wt
+cd ../wt
+exec gitdrop uninstall
+stdout 'Removed pre-push hook|unregistered|Unregistered'

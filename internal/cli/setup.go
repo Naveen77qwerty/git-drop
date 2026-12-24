@@ -246,6 +246,29 @@ func inspectHook(path string) (hookState, []byte, error) {
 	return hookOurs, data, nil
 }
 
+// copyOf returns the root of the repository this one is a copy of, or "".
+// cp -r copies gitdrop.id with .git, and the registry entry stays with the
+// original while it is still there (see register); a linked worktree shares
+// the original's Git directory and is the same repository.
+func copyOf(s *session) (string, error) {
+	var orig string
+	err := s.locked(func(st *state.Store) error {
+		reg, err := st.LoadRegistry()
+		if err != nil {
+			return err
+		}
+		i := reg.Find(s.id)
+		if i < 0 || reg.Repositories[i].Root == s.repo.Root || notThere(s.opts, reg.Repositories[i]) != "" {
+			return nil
+		}
+		if other, err := git.Discover(s.ctx, s.opts.Git, reg.Repositories[i].Root); err == nil && other.CommonDir != s.repo.CommonDir {
+			orig = reg.Repositories[i].Root
+		}
+		return nil
+	})
+	return orig, err
+}
+
 // oldStockHook reports whether text is a hook exactly as gitdrop wrote it
 // before hooks carried a checksum: one exec of "gitdrop" or of its full path.
 func oldStockHook(text string) bool {
@@ -321,6 +344,14 @@ config and the repositories' state are kept.`,
 			s, err := openSession(opts)
 			if err != nil {
 				return err
+			}
+			orig, err := copyOf(s)
+			if err != nil {
+				return err
+			}
+			if orig != "" {
+				return WithHint(UnsupportedError("this repository is a copy of "+orig+" and shares its gitdrop id: uninstalling here would unregister that one and, with --purge, delete its queue"),
+					"run gitdrop uninstall in "+orig+", or give this copy its own id first: git config --unset gitdrop.id")
 			}
 			w := cmd.OutOrStdout()
 			if purge && !yes {
