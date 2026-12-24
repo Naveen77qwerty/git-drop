@@ -1,0 +1,36 @@
+# A pull request's base that is being rebased in a working tree (the rebase
+# stopped on a conflict, so that working tree's HEAD is detached) must not
+# move under the rebase: Git's own `git branch -f` refuses it, and so does
+# gitdrop pr merge. Before, the merge moved the branch, and finishing the
+# rebase then failed or threw the merge away.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -qc other
+edit a.txt other
+gitat 2026-12-01T10:00:00Z commit -qam other
+exec git switch -q main
+edit a.txt main
+gitat 2026-12-01T11:00:00Z commit -qam main-change
+exec git switch -qc feature
+edit f.txt feature
+exec git add f.txt
+exec gitdrop commit -qm 'add f'
+exec gitdrop pr create
+
+exec git worktree add -q ../wt main
+cd ../wt
+! exec git rebase -q other
+cd ../repo
+exec git rev-parse main
+cp stdout $WORK/main-before
+
+! exec gitdrop pr merge 1
+stderr 'main'
+exec git rev-parse main
+cmp stdout $WORK/main-before
+exec gitdrop pr list
+stdout '^#1 +open'

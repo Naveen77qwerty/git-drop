@@ -189,13 +189,6 @@ func CommitTree(ctx context.Context, runner *Runner, dir, tree string, parents [
 	return strings.TrimSpace(string(res.Stdout)), nil
 }
 
-// UpdateRef moves ref from old to new atomically; it fails if ref no longer
-// points at old.
-func UpdateRef(ctx context.Context, runner *Runner, dir, ref, newID, oldID, reason string) error {
-	_, err := runner.Run(ctx, dir, "update-ref", "-m", reason, ref, newID, oldID)
-	return err
-}
-
 // Worktree is one working tree of a repository.
 type Worktree struct {
 	Path   string

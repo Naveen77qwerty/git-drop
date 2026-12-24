@@ -787,8 +787,21 @@ func advanceBranch(s *session, branch, old, new string, pr int) error {
 		}
 		return nil
 	}
-	if err := git.UpdateRef(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+branch, new, old, fmt.Sprintf("gitdrop: merge pull request #%d", pr)); err != nil {
-		return GitError("cannot move "+branch+" (did it change meanwhile?)", err)
+	// git branch -f, unlike update-ref, refuses a branch that a working tree
+	// is rebasing or bisecting: that working tree's HEAD is detached, so the
+	// loop above does not see it, and moving the branch under the rebase
+	// would lose the merge or the rebase.
+	if cur, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+branch); err != nil || cur != old {
+		return UnsupportedError(fmt.Sprintf("cannot move %s: it changed meanwhile", branch))
+	}
+	if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "branch", "-f", branch, new); err != nil {
+		var ce *git.CommandError
+		detail := err.Error()
+		if errors.As(err, &ce) {
+			detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ce.Stderr), "fatal: "))
+		}
+		return WithHint(UnsupportedError(fmt.Sprintf("cannot move %s: %s", branch, detail)),
+			"finish or abort the rebase (or bisect) there, then merge again")
 	}
 	return nil
 }

@@ -157,7 +157,7 @@ func TestBranchesAndContainment(t *testing.T) {
 	}
 }
 
-func TestMergeTreeCommitTreeUpdateRef(t *testing.T) {
+func TestMergeTreeCommitTree(t *testing.T) {
 	r := testutil.NewRepo(t)
 	run := NewRunner()
 	base := r.CommitFile("a.txt", "a\n", "base")
@@ -178,17 +178,6 @@ func TestMergeTreeCommitTreeUpdateRef(t *testing.T) {
 	c, _ := ReadCommit(bg, run, r.Dir, merge)
 	if len(c.Parents) != 2 || !c.AuthorDate.Equal(when) || c.Subject != "Merge feature" {
 		t.Errorf("merge commit = %+v", c)
-	}
-
-	// The ref only moves if it still points at the expected old value.
-	if err := UpdateRef(bg, run, r.Dir, "refs/heads/feature", merge, base, "stale"); err == nil {
-		t.Error("UpdateRef with a stale old value succeeded")
-	}
-	if err := UpdateRef(bg, run, r.Dir, "refs/heads/feature", merge, feature, "merge"); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Git("rev-parse", "feature"); got != merge {
-		t.Errorf("feature = %s, want %s", got, merge)
 	}
 
 	// A conflicting merge reports its paths and is not clean.
