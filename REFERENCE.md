@@ -37,7 +37,7 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 
 ### In each repository
 
-- `gitdrop.id` in `.git/config`: a random id. Linked worktrees share it, so they share one queue and one limit. A copy made with `cp -r` shares it too. To give a copy its own queue, run `git config --unset gitdrop.id` in it; the next gitdrop command there picks a new id.
+- `gitdrop.id` in `.git/config`: a random id. Linked worktrees share it, so they share one queue and one limit. A copy made with `cp -r` starts with the original's id, but gets its own the first time gitdrop runs in it (gitdrop sees that the original still holds the repository elsewhere). From then on the copy is a repository of its own, with its own queue and the default limit.
 - `hooks/pre-push` (or wherever `core.hooksPath` points): the guard. It ends with a checksum line; see README, "Setup and diagnostics".
 - `refs/gitdrop/kept/<branch>-<time>`: your commits, saved by `push --keep-remote`. They are not on a branch, so they don't count and are never pushed. `doctor` lists them.
 
@@ -56,9 +56,9 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 | `-C` / `-c` | Reuses the message and author, not the date: scheduled like any commit. |
 | `-S` / `-s` | Works. The signature covers the final dates, and the key is needed at commit time. |
 | plain `git commit` (also IDE buttons) | Counted (gitdrop counts from the repository), **not scheduled**, so it can take a day over the limit. The hook still holds it back if it is dated in the future. |
-| `gitdrop merge`, `gitdrop pull` | The merge commit is dated now, or just after the later side if that side is scheduled later. It never counts. |
-| `gitdrop rebase`, `pull --rebase` | Commits keep their author dates (so each counts once). `gitdrop rebase` also keeps the committer date equal to the author date. An up-to-date rebase changes nothing. `rebase --ignore-date` is refused: it would date every replayed commit now. |
-| `gitdrop cherry-pick` | The copy keeps the author date, so a commit and its copy count once. |
+| `gitdrop merge`, `gitdrop pull` | The merge commit is dated now, or just after the later side if that side is scheduled later. It never counts. Merge commits a pull brings in from the remote are not recorded as yours. |
+| `gitdrop rebase`, `pull --rebase` | Commits keep their author dates (so each counts once). `gitdrop rebase` also keeps the committer date equal to the author date, unless you pass `--no-committer-date-is-author-date`; a commit scheduled for later is held either way. An up-to-date rebase changes nothing. `rebase --ignore-date` is refused: it would date every replayed commit now. |
+| `gitdrop cherry-pick` | The copy keeps the author date, so a commit and its copy count once. Several picks out of date order get a committer date late enough that no copy comes before its parent. |
 | `gitdrop revert` | Each revert commit gets its own slot. A range is reverted one commit at a time. A `gitdrop commit` that finishes a conflicted revert, or follows `revert -n`, takes a slot too. |
 | `git am`, `git stash`, `git commit-tree` | Passed through. `am --ignore-date` behaves like a plain commit. |
 | `git reset`, deleting a branch | Commits that leave every branch and remote ref stop counting. Their queue entries are marked dropped. |
@@ -67,11 +67,14 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 | detached HEAD | `gitdrop commit` refuses: the commit would be on no branch's queue. `gitdrop git commit` is plain Git. |
 | tags, `--tags`, `--delete`, refspecs | `gitdrop push` runs them as `git push`; the hook refuses any that would send a future commit. Without the hook, or with `--no-verify`, gitdrop refuses them. |
 | `remote.pushDefault`, `branch.<name>.pushRemote`, `remote.<name>.push` | Followed, as by `git push`: a fork workflow pushes to the fork, and the queue measures against the fork. |
+| `push.default` (`simple`, `current`, `upstream`, `matching`, `nothing`) | Followed, as by `git push`, for a push that names no branch (COMMANDS.md, "push"). |
+| `git push` to a URL, or to a remote never fetched | The hook checks only your own commits there (author or committer, after `.mailmap`): nothing says what that remote already has, and a teammate's wrong clock must not block you. |
 | `gitdrop -C <path> <command>` | Works. Other global options (`-c`, `--git-dir`) are refused before gitdrop's own commands. |
 | `gitdrop push --force`, `gitdrop push origin +main` | Refused. Use `--force-with-lease`. |
 | a branch whose upstream has another name (`git switch -c feature origin/main`) | `push` refuses, like Git's default, so feature work never lands on `main`; the catch-up timer refuses too. `git branch --unset-upstream feature`, then `gitdrop push -u`, pushes it as `origin/feature`. |
 | `gitdrop push origin feature` | Goes to `origin/feature`, whatever `feature`'s upstream is, as in Git. `-u` makes that the upstream. |
 | a branch whose remote branch was deleted (a merged pull request, then `fetch --prune`) | `queue` shows it `(gone)`. The timer (`push --all-due`) skips it; an explicit push re-creates it. |
+| a branch you never pushed | The timer leaves it alone (`does not exist yet; not pushed`): only `gitdrop push` creates a remote branch. After that first push the timer takes over. |
 | the remote has commits you lack | `push` asks: yours on top, merge, keep theirs, or overwrite (README, "Queue and push"). |
 | your own pre-push hook | `setup` leaves it alone and asks you to add `gitdrop __pre-push "$@" || exit 1` to it, or to run `setup --no-hook`. |
 | `git push --no-verify`, another clone, another machine, a client without hooks | **Not guarded.** The hook is a local safety net, not an enforcement point. |
@@ -80,9 +83,9 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 
 **gitdrop was killed during a commit.** Nothing to do. The next gitdrop command finds the commit by its reserved author second and records it, or cancels the reservation if no commit was made. While Git or its editor is still running, the slot stays held.
 
-**A commit failed** (a hook refused it, the message was empty, Git hit an error). The slot it held is released at once, so the next commit can take it.
+**A commit failed** (a hook refused it, the message was empty, Git hit an error). The slot it held is released at once, so the next commit can take it. If another terminal committed while this one's editor was open, that commit keeps its own entry: gitdrop takes a commit as this one's only if it carries the reserved author time.
 
-**"another gitdrop command is still running".** A live process holds the lock. Find it with `pgrep -a gitdrop`. It may be a timer run, or an editor you left open in another terminal. The lock goes away when that process ends. There is no lock file to delete.
+**"another gitdrop command is still running".** A live process holds the lock. Find it with `pgrep -a gitdrop`. It may be a timer run that is still pushing. (An editor left open does not hold it: a `gitdrop commit` waiting in its editor holds only its own slot.) The lock goes away when that process ends. There is no lock file to delete.
 
 **A commit got the wrong time.** If it is the newest commit and not pushed:
 
@@ -124,7 +127,9 @@ Commits are never touched. Scheduled commits keep their dates, and plain `git pu
 | A commit you just made shows as waiting for a second | A commit is dated at least one second after the commit it builds on, so a second commit made within the same second is dated one second ahead. It is due a moment later. |
 | The count looks wrong | `gitdrop queue --explain [DATE]` lists every commit on the day and why it counts or not. A commit falls on the date its own offset shows: a `+0530` commit made at 01:00 counts on that date even if your zone is UTC. |
 | Times show in the wrong zone | `gitdrop limit --timezone <IANA name>`. |
-| The timer pushed nothing | `journalctl --user -u gitdrop-push.service`. Usually credentials (the timer cannot answer prompts; README, "Catch-up timer") or a branch whose remote changed. That branch is left for you to resolve with `gitdrop push`. |
+| The timer pushed nothing | `journalctl --user -u gitdrop-push.service`. Usually credentials (the timer cannot answer prompts; README, "Catch-up timer") or a branch whose remote changed. That branch is left for you to resolve with `gitdrop push`. The journal also names branches the timer skips on purpose: one the remote does not have yet (`does not exist yet`; push it once yourself), one whose remote branch is gone, and one whose push remote is not a configured remote. |
+| `commit`: "requested time is taken by another commit" | Another commit of the repository (maybe from another worktree) already has that exact second, and the second is how gitdrop finds a commit again. Pick another time, or give `--date` alone for the next free slot. |
 | `push`: "has commits that main does not" | The remote moved, or you amended or rebased pushed commits. Run `gitdrop push` at a terminal to choose, or pass `--rebase`, `--merge`, `--keep-remote` or `--force-with-lease`. |
+| Every command takes a second or more in a big repository | Each command walks the history of every local branch that has commits the remote lacks (a branch the remote already has costs nothing). Without a commit-graph that walk is slow. In a test with 20,000 commits, 300 remote branches and 20 branches ahead, `gitdrop queue` took 1.6 s, and 0.5 s after `git commit-graph write --reachable`. `git maintenance start` keeps the graph current. |
 
 `GITDROP_TRACE=1 gitdrop <command>` logs every Git command gitdrop runs, with its duration.

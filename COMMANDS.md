@@ -128,8 +128,14 @@ gitdrop commit [--date YYYY-MM-DD [--at HH:MM[:SS]]] [any git commit option]
 - Under today's limit, the commit keeps the current time and counts on today.
 - When today is full, gitdrop asks at a terminal:
   `Schedule for 2026-12-24 00:00 UTC? [Enter = yes, YYYY-MM-DD [HH:MM] = another time, q = cancel]`.
-  Without a terminal (a script, an IDE) it takes that default.
-- `--date` picks the day; `--at` adds an exact time on it, both in gitdrop's zone.
+  Without a terminal (a script, an IDE) it takes that default. `y` or
+  `yes` accepts it too. If the answer is refused (the day is full, or another
+  worktree's commit took that time meanwhile), the prompt offers a slot that
+  is free now.
+- `--date` picks the day; `--at` adds an exact time on it, both in gitdrop's
+  zone. A time another commit of the repository already has is refused
+  (`requested time is taken by another commit`): that second is how gitdrop
+  finds a commit again.
 - After each commit gitdrop prints where it went, for example
   `#3 queued for 2026-12-23 10:00 UTC (3 of 20 on 2026-12-23)`.
 - Every other `git commit` option works as in Git: `-a`, `-m`, `-F`, `-F -`,
@@ -161,6 +167,8 @@ echo "Message from a script" | gitdrop commit -F -
 | Nothing is staged | Git's own `nothing to commit` and exit status. No slot is used. |
 | A commit-msg or pre-commit hook rejects it | Git's message and exit status. The slot is released. |
 | Git is interrupted after writing the commit (Ctrl-C, a closed pipe) | The commit keeps its reserved slot and queue entry. Git's exit status is returned. |
+| Another command commits (gitdrop or plain Git) while this one waits in its editor, and this message is then left empty | Git aborts. This command releases its slot and the other commit keeps its own entry: gitdrop takes a commit as this command's only if it carries the author time reserved for it. The same holds for `--amend`. |
+| Two worktrees at the date prompt accept the same offer | The first gets it. The second is told the time is taken and offered a slot that is free now. |
 | Run in a subdirectory with relative pathspecs | Paths resolve from where you are, as in Git. |
 | A linked worktree (`git worktree add`) | Works. All worktrees share one queue and one limit. |
 | The first commit of a new repository | Works and counts. |
@@ -186,6 +194,8 @@ echo "Message from a script" | gitdrop commit -F -
 | outside a repository | `not inside a Git repository` | `cd` into one, or `gitdrop -C <path> commit`. |
 | in a bare repository | `a bare repository has no working tree` | Use a normal clone. |
 | at the day prompt, end of input or `q` | `no answer: commit canceled` / `commit canceled` | Give `--date` to skip the prompt. |
+| `commit --date D --at T` when another commit has that time | `requested time is taken by another commit: D T UTC` | Another time, or `--date D` alone for the next free slot. |
+| `commit --date` or `--at` while concluding a merge | `--date and --at do not apply when concluding a merge: a merge commit never counts, and it is dated after both sides` | `gitdrop commit` (or `--no-edit` to keep Git's message). |
 
 **Checked by** `commit-basic`, `commit-all`, `commit-message-file`,
 `commit-message-stdin`, `commit-pathspec`, `commit-include`, `commit-only`,
@@ -203,9 +213,15 @@ echo "Message from a script" | gitdrop commit -F -
 [commit_date.txtar](internal/cli/testdata/script/commit_date.txtar),
 [commit_failures.txtar](internal/cli/testdata/script/commit_failures.txtar),
 [commit_killed.txtar](internal/cli/testdata/script/commit_killed.txtar),
+[crash_recovery.txtar](internal/cli/testdata/script/crash_recovery.txtar),
 [commit_refusals.txtar](internal/cli/testdata/script/commit_refusals.txtar),
 [timezone.txtar](internal/cli/testdata/script/timezone.txtar),
-[repo_discovery.txtar](internal/cli/testdata/script/repo_discovery.txtar).
+[repo_discovery.txtar](internal/cli/testdata/script/repo_discovery.txtar),
+[commit_race.txtar](internal/cli/testdata/script/commit_race.txtar),
+[commit_prompt_answers.txtar](internal/cli/testdata/script/commit_prompt_answers.txtar),
+[commit_prompt_race.txtar](internal/cli/testdata/script/commit_prompt_race.txtar),
+[commit_at_taken.txtar](internal/cli/testdata/script/commit_at_taken.txtar),
+[merge_conclude_date.txtar](internal/cli/testdata/script/merge_conclude_date.txtar).
 
 ## `gitdrop commit --amend`
 
@@ -242,6 +258,8 @@ gitdrop commit --amend --only -m "Reword"   # message only, ignore the index
 | Amending a pushed commit | Allowed, as in Git, after the warning. The next `gitdrop push` sees that the branch and its remote have diverged (see [push](#gitdrop-push)). |
 | Amending a forced commit | Stays forced and never counts. |
 | Amending during an interactive rebase stop (`edit`) | Allowed: `--amend` is scheduled during a rebase. |
+| `--amend --author "Someone Else <...>"` | The entry follows the amended commit. It stops counting toward your limit, since it is no longer yours (the message still says the count is unchanged). |
+| `--amend --date D --at T` with the time the commit already has | Allowed: the time is taken by this very commit, not another. |
 
 **When it does not work**
 
@@ -252,7 +270,9 @@ gitdrop commit --amend --only -m "Reword"   # message only, ignore the index
 
 **Checked by** `amend-no-edit`, `amend-message`, `amend-pushed`, `amend-only`,
 `refuse-reset-author`, `push-after-amend`;
-[commit_amend.txtar](internal/cli/testdata/script/commit_amend.txtar).
+[commit_amend.txtar](internal/cli/testdata/script/commit_amend.txtar),
+[commit_amend_author.txtar](internal/cli/testdata/script/commit_amend_author.txtar),
+[commit_at_taken_self.txtar](internal/cli/testdata/script/commit_at_taken_self.txtar).
 
 ## `--fixup` and `--squash`
 
@@ -276,7 +296,7 @@ before pushing.
 
 ```sh
 gitdrop commit --fixup HEAD~2
-gitdrop commit --fixup=reword:HEAD~1     # new message only
+gitdrop commit --fixup=reword:HEAD~1     # new message only (nothing staged needed)
 gitdrop rebase -i --autosquash origin/main
 ```
 
@@ -287,12 +307,15 @@ gitdrop rebase -i --autosquash origin/main
 | A fixup is pushed without being folded in | It leaves like any commit. It still never counts. |
 | `--fixup` during a rebase | Allowed. |
 | Its subject is edited into a normal one (in the editor, or by a later `--amend`) | It is recorded as forced: still not counted, since it took no slot. |
+| `--fixup=reword:<c>` with nothing staged | Works: Git opens the editor for the new message, and the commit is scheduled like any fixup. |
+| A plain `--fixup` with nothing staged | Git's own `nothing to commit`. No slot is held. |
 
 **Checked by** `fixup-autosquash`, `squash-autosquash`, `fixup-amend`,
 `fixup-reword`, `fixup-autosquash-push`, `squash-reset-soft-push`,
 `squash-pushed-then-lease` (the last three also against GitHub);
 [commit_fixup_force.txtar](internal/cli/testdata/script/commit_fixup_force.txtar),
-[commit_fixup_reworded.txtar](internal/cli/testdata/script/commit_fixup_reworded.txtar).
+[commit_fixup_reworded.txtar](internal/cli/testdata/script/commit_fixup_reworded.txtar),
+[commit_fixup_amend_reword.txtar](internal/cli/testdata/script/commit_fixup_amend_reword.txtar).
 
 ## `-C`, `-c` and `--reuse-message`
 
@@ -378,18 +401,20 @@ gitdrop revert -m 1 <merge-commit>      # undo a merge, keeping parent 1
 | `--edit` | Opens the editor, as in Git. |
 | A merge commit without `-m` | Git's own error. |
 | `-s` (`--signoff`) before the commits | Adds the sign-off; each commit still gets its own slot. |
+| An option with a value (`-X ours`, `-m 1`, or a cluster like `-sX ours`) | Read as Git reads it, so the value is never taken for a commit to revert. |
+| No commit named, or an abbreviated option (`--cont`) | Goes to Git unchanged: Git's usage and exit status 129. Git takes no abbreviated long options for `revert`. No slot is used. |
 
 **When it does not work**
 
 | You ran | Message |
 |---|---|
-| `gitdrop revert` with no commit | `name the commits to revert` |
 | a range with nothing in it | `there is nothing to revert in <range>` |
 
 **Checked by** `revert-one`, `revert-range`, `revert-several`,
 `revert-no-commit`, `revert-merge`, `revert-conflict-continue`,
-`revert-conflict-abort`, `revert-edit`;
+`revert-conflict-abort`, `revert-edit`, `revert-no-commits`;
 [revert.txtar](internal/cli/testdata/script/revert.txtar),
+[revert_abbrev.txtar](internal/cli/testdata/script/revert_abbrev.txtar),
 [revert_signoff.txtar](internal/cli/testdata/script/revert_signoff.txtar),
 [commit_refusals.txtar](internal/cli/testdata/script/commit_refusals.txtar).
 
@@ -433,6 +458,9 @@ gitdrop merge a b c                     # octopus
 | `--no-commit` | Finish with `gitdrop commit`; the merge commit does not count. |
 | A conflict | Git stops as usual. Resolve, then `gitdrop commit` or `gitdrop merge --continue`. `--abort` works as in Git. |
 | The merged branch has commits scheduled for later | The merge commit is dated after them, so it waits in the queue behind them. |
+| Options with values (`-m <msg>`, `-qm msg`, `-X theirs`, `--mess=...`) and abbreviations (`--cont`) | Read as Git reads them, so a message is never taken for a branch to merge. |
+| Concluding a conflicted merge with `gitdrop commit --date` | Refused: a merge commit never counts and is dated after both sides. Leave `--date` out. |
+| Another worktree commits while the merge waits in its editor (`--edit`) | That commit keeps its own label in `gitdrop queue`; only the merge commit is labelled `gitdrop merge`. |
 
 **Checked by** `merge-ff`, `merge-no-ff`, `merge-ff-only-diverged`,
 `merge-squash`, `merge-no-commit`, `merge-conflict-abort`,
@@ -442,7 +470,10 @@ gitdrop merge a b c                     # octopus
 (also against GitHub);
 [merge.txtar](internal/cli/testdata/script/merge.txtar),
 [merge_conflict.txtar](internal/cli/testdata/script/merge_conflict.txtar),
-[merge_floor.txtar](internal/cli/testdata/script/merge_floor.txtar).
+[merge_floor.txtar](internal/cli/testdata/script/merge_floor.txtar),
+[merge_abbrev.txtar](internal/cli/testdata/script/merge_abbrev.txtar),
+[merge_conclude_date.txtar](internal/cli/testdata/script/merge_conclude_date.txtar),
+[recorded_other_commits.txtar](internal/cli/testdata/script/recorded_other_commits.txtar).
 
 ## `gitdrop rebase`
 
@@ -490,12 +521,14 @@ gitdrop rebase -x "go test ./..." origin/main
 | Splitting a commit at an `edit` stop | `gitdrop commit --amend` works. A new `gitdrop commit -m` is refused during a rebase. Use `gitdrop git commit` for the extra commits; they count but are not scheduled. |
 | `-x` commands | They run as plain Git. A commit they make is not scheduled. |
 | Rebasing commits that are already pushed | New IDs, as in Git. The next push sees the divergence. |
+| `--no-committer-date-is-author-date` | Overrides gitdrop's flag, as it would in Git: replayed commits get now as their committer date. Each keeps its author date, so a commit scheduled for later is still held by the queue and the guard. |
+| Abbreviated options (`--cont`, `--ign...`) | Read as Git reads them: `--cont` continues and `--ignore-d` is refused like `--ignore-date`. The same goes for `merge --cont`, `revert -sn` (`-s -n`) and `pull --no-reb` or `-qr`. Git refuses abbreviated long options for `revert` and `cherry-pick` (`revert --cont` prints Git's usage), so they fail under gitdrop too. |
 
 **When it does not work**
 
 | You ran | Message | Instead |
 |---|---|---|
-| `rebase --ignore-date` or `--reset-author-date` | `--ignore-date would date every replayed commit now, skipping the schedule` | Plain `gitdrop rebase` keeps the times. Move one commit with `gitdrop commit --amend --date`, or use `gitdrop git rebase --ignore-date`. |
+| `rebase --ignore-date` or `--reset-author-date`, or an abbreviation (`--ignore-d`) | `--ignore-date would date every replayed commit now, skipping the schedule` | Plain `gitdrop rebase` keeps the times. Move one commit with `gitdrop commit --amend --date`, or use `gitdrop git rebase --ignore-date`. |
 
 **Checked by** `rebase-basic`, `rebase-onto`, `rebase-conflict-continue`,
 `rebase-conflict-skip`, `rebase-conflict-abort`, `rebase-i-drop`,
@@ -503,7 +536,10 @@ gitdrop rebase -x "go test ./..." origin/main
 `rebase-root`, `rebase-merges`, `rebase-update-refs`, `rebase-autostash`,
 `rebase-upstream-default`, `rebase-up-to-date`, `refuse-rebase-ignore-date`,
 `refuse-rebase-reset-author-date`;
-[rebase.txtar](internal/cli/testdata/script/rebase.txtar).
+[rebase.txtar](internal/cli/testdata/script/rebase.txtar),
+[rebase_abbrev.txtar](internal/cli/testdata/script/rebase_abbrev.txtar),
+[rebase_merge_flag.txtar](internal/cli/testdata/script/rebase_merge_flag.txtar),
+[rebase_no_committer_date.txtar](internal/cli/testdata/script/rebase_no_committer_date.txtar).
 
 ## `gitdrop cherry-pick`
 
@@ -516,7 +552,10 @@ gitdrop cherry-pick --continue | --skip | --abort | --quit
 
 **What gitdrop adds.** A copy keeps the original's author date, so a commit
 and its copy count once. Its committer date is no earlier than the branch
-tip, so the branch stays in order.
+tip, so the branch stays in order. Git gives every copy of one cherry-pick
+the same committer date, so when a later pick's author date comes before an
+earlier one's, gitdrop raises that shared date: no copy is dated before its
+parent.
 
 **Use it when** you copy commits from another branch. `-x`, `-n`, `-s`,
 ranges, `--keep-redundant-commits` and the conflict flow all work. A merge
@@ -538,13 +577,15 @@ gitdrop cherry-pick -n abc1234 && gitdrop commit -m "Picked, adjusted"
 | A conflict | Resolve, `git add`, then `gitdrop cherry-pick --continue`. |
 | `-n`, then `gitdrop commit` | The commit is a new commit of yours: scheduled and counted. |
 | The change is already on the branch | Git's own message and exit status. |
+| `--continue` after a stop | The remaining copies are dated no earlier than the branch tip. If they are out of order among themselves, nothing raises the date for them. |
+| An abbreviated long option (`--main 1`) | Goes to Git, which takes no abbreviations for `cherry-pick` and refuses it. Spell it out: `-m 1` or `--mainline 1`. |
 
 **When it does not work**
 
 | You ran | Message | Instead |
 |---|---|---|
 | `gitdrop commit` while a cherry-pick is stopped | `a cherry-pick is in progress` | `gitdrop cherry-pick --continue` keeps the original's date. A `gitdrop commit` would overwrite it, so it is refused. |
-| `cherry-pick -m 1 <merge>` (also `-xm 1`, `--main 1`; without `-n`) | `a copy of a merge is a new commit that would count without a slot` | `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit`. Merges never count, so the copy is new work, not the copy of a counted commit. |
+| `cherry-pick -m 1 <merge>` (also `-xm 1`; without `-n`) | `a copy of a merge is a new commit that would count without a slot` | `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit`. Merges never count, so the copy is new work, not the copy of a counted commit. |
 
 **Checked by** `cherry-pick-one`, `cherry-pick-range`, `cherry-pick-x`,
 `cherry-pick-no-commit`, `cherry-pick-merge`,
@@ -553,7 +594,8 @@ gitdrop cherry-pick -n abc1234 && gitdrop commit -m "Picked, adjusted"
 `cherry-pick-keep-redundant`, `cherry-pick-signoff`,
 `refuse-commit-mid-cherry-pick`, `refuse-cherry-pick-mainline`;
 [cherry_pick.txtar](internal/cli/testdata/script/cherry_pick.txtar),
-[cherry_pick_merge.txtar](internal/cli/testdata/script/cherry_pick_merge.txtar).
+[cherry_pick_merge.txtar](internal/cli/testdata/script/cherry_pick_merge.txtar),
+[cherry_pick_order.txtar](internal/cli/testdata/script/cherry_pick_order.txtar).
 
 ## `gitdrop pull`
 
@@ -590,13 +632,17 @@ gitdrop pull --ff-only
 | A conflict | Resolve as in Git. Finish a merge with `gitdrop commit`, a rebase with `gitdrop rebase --continue`. |
 | `pull.rebase=true` but `branch.main.rebase=false` | The branch setting wins, as in Git. |
 | `--rebase=no`, `=off`, `=0`, `=false` | A merging pull, as in Git: the merge commit is dated after the local commits. |
+| Abbreviated or clustered options (`--reb`, `--no-reb`, `-qr`) | Read as Git reads them. |
+| The pull brings in the remote's merge commits | They are not recorded as gitdrop's: only a merge commit the pull itself makes is. |
 
 **Checked by** `pull-fast-forward`, `pull-merge`, `pull-rebase`,
 `pull-ff-only-diverged`, `pull-diverged-unconfigured`, `pull-up-to-date`,
 `pull-conflict`, `pull-config-rebase`, `pull-autostash`, `pull-squash`,
 `pull-other-branch`, `pull-rebase-merges`, `pull-no-ff` (all also against
 GitHub); [pull.txtar](internal/cli/testdata/script/pull.txtar),
-[pull_rebase_no.txtar](internal/cli/testdata/script/pull_rebase_no.txtar).
+[pull_rebase_no.txtar](internal/cli/testdata/script/pull_rebase_no.txtar),
+[pull_abbrev.txtar](internal/cli/testdata/script/pull_abbrev.txtar),
+[pull_upstream_merges.txtar](internal/cli/testdata/script/pull_upstream_merges.txtar).
 
 ---
 
@@ -641,12 +687,21 @@ gitdrop push [<remote>] <tag | refspec>... [git push options]
   old one). With no branch named, the branch goes to its upstream.
 - **It goes where `git push` would go.** gitdrop follows
   `branch.<name>.pushRemote` and `remote.pushDefault` (the fork workflow:
-  pull from upstream, push to your fork). It also follows `push.default`: a
-  branch is not pushed into an upstream with another name. With
-  `remote.<name>.push` refspecs set (Gerrit's `HEAD:refs/for/main`, say),
-  the push runs as `git push` so Git applies them. The queue measures each
-  branch against that same remote, so `gitdrop queue` shows `main ->
-  fork/main` in a fork workflow.
+  pull from upstream, push to your fork). With `remote.<name>.push`
+  refspecs set (Gerrit's `HEAD:refs/for/main`, say), the push runs as
+  `git push` so Git applies them. The queue measures each branch against
+  that same remote, so `gitdrop queue` shows `main -> fork/main` in a fork
+  workflow.
+- **It follows `push.default`** when no branch is named:
+
+  | `push.default` | `gitdrop push` |
+  |---|---|
+  | `simple` (Git's default) | To the upstream, but never into an upstream with another name. |
+  | `current` | To the branch's own name, whatever its upstream. |
+  | `upstream` | To the upstream; a push to another remote is refused. |
+  | `matching` | Every branch the remote has under the same name. |
+  | `nothing` | Refused: name the branch. |
+
 - **Git's other push options pass through**: `--porcelain`, `--progress`,
   `--no-progress`, `--thin`, `--no-thin`, `--verify`, `-4`, `-6`,
   `--signed[=<when>]`, `--no-signed`, `--recurse-submodules=<how>`,
@@ -659,7 +714,8 @@ gitdrop push [<remote>] <tag | refspec>... [git push options]
 
 **Use it when** you want your due commits on the remote. Run it whenever you
 like: it never sends anything early. `--all-due` is for the catch-up timer or
-a cron job.
+a cron job; it pushes only to remote branches that already exist, so a new
+branch waits for your first `gitdrop push`.
 
 **Examples**
 
@@ -685,15 +741,20 @@ gitdrop push --dry-run               # "would push ..."
 | Nothing outgoing | `main: nothing to push` |
 | Only commits scheduled for later | `main: nothing ready yet; 2 commits wait, next at ...`, exit 0. |
 | A due commit behind a waiting one | It stays (`blocked`). A branch drains in order along its own first-parent history. |
-| A new branch with no upstream | Pushed to `origin` under the same name. `-u` sets the upstream. |
+| A new branch with no upstream | Pushed to `origin` under the same name. `-u` sets the upstream. The timer does not create it: push it once yourself. |
 | `--follow-tags` | Sends annotated tags only on the commits that leave now. A tag on a waiting commit stays. |
 | A tag on a commit scheduled for later | The guard refuses the push: `refusing to push 1 commit scheduled for later`. |
-| Pushing to a URL instead of a remote name | Works. No remote-tracking ref says what a URL holds, so the guard checks every commit sent except what the pushed branch there already has. A copy on another remote proves nothing about the URL. |
+| Pushing to a URL instead of a remote name | Works. No remote-tracking ref says what a URL holds, so the guard checks every commit the push sends, minus what the branch there already has. Of those it checks only your own (authored or committed by you, after `.mailmap`): a teammate's commit with a wrong future date does not block the push, and a commit you scheduled with `--author` is still held. A copy on another remote proves nothing about the URL. The same holds for a remote that was never fetched (a new, empty repository). |
 | `-o`/`--push-option`, `-q`, `-v`, `--force-if-includes` | Passed to `git push`. |
 | `--all` with no remote named | Each branch goes to its own push remote and its upstream's name. (Git would use the current branch's remote for all of them, and each branch's own name.) |
 | `push origin feature` when `feature`'s upstream has another name | Goes to `origin/feature`, as `git push` does. Only a push with no branch named goes to the upstream (and is refused when its name differs). |
 | `-u` on a branch that already has an upstream | The branch just pushed becomes the upstream, as with `git push -u`. |
 | A branch whose remote branch was deleted (its pull request merged, then `fetch --prune`) | `queue` shows `feature -> origin/feature (gone)`. After a squash or rebase merge its commits are on no remote branch, so they look outgoing again. `push --all-due` (the timer) leaves the branch alone: `feature: origin/feature is gone (deleted on the remote); not pushed`. `push --all`, `push` on that branch, or `push origin feature` push it again, as `git push` would. |
+| `push --all-due` (the timer) on a branch the remote does not have (never pushed, or a fork branch deleted after its merge and pruned) | Not pushed: `experiment: origin/experiment does not exist yet; not pushed (run gitdrop push to create it)`. Only an explicit push creates a remote branch; after that the timer pushes to it. The timer trusts the last fetch: a branch deleted on the remote but not yet pruned here (`fetch.prune` is off by default) is still pushed to, which re-creates it; `git fetch --prune` avoids that. |
+| `push.default=nothing` | `gitdrop push` and `gitdrop push origin` are refused in Git's words: `you didn't specify any refspecs to push, and push.default is "nothing"`, with the hint to name the branch (`gitdrop push origin main`). A named branch, `--all`, the timer, and `remote.<name>.push` refspecs work as with `git push`. |
+| `push.default=matching` | `gitdrop push` and `gitdrop push <remote>` push every branch the remote has under the same name (as last fetched), each with only its due commits, to the current branch's push remote or the one named. Branches the remote lacks are left out; a diverged one is refused (asked at a terminal) while the others still go, and the push exits 1. Not matched, unlike Git: a branch that drains into another remote or whose upstream has another name, and a branch with nothing outgoing. |
+| `push.default=current` or `upstream` | `current` sends the branch to its own name whatever its upstream is. `upstream` sends it to its upstream, and a push that names no branch to another remote is refused in Git's words (`you are pushing to remote 'other', which is not the upstream of your current branch 'feat' …`), with the hint `gitdrop push other feat`. |
+| `push --all-due` (the timer) on a branch whose push remote is not a configured remote (a typo, a URL) | Skipped with one line, `feature: pushes to "orign", which is not a configured remote; not pushed (fix branch.feature.pushRemote or remote.pushDefault)`, and the run exits 0. An explicit push still fails. |
 | A clone that fetches only some branches (`git clone --single-branch`, or `--depth` followed by `git fetch --unshallow`) | Pushing a branch its fetch refspec leaves out is refused: `feat: this clone does not fetch origin/feat, so gitdrop could not tell what reached it; nothing pushed`. Git would push it but update no remote-tracking ref, so gitdrop could never see the commits arrive. Run `git remote set-branches --add origin feat` (and `git fetch origin` if the branch already exists there), then push again. |
 | A push the remote refuses (a protected branch, a server hook) | Git's message and exit status. gitdrop fetches just that branch afterwards, to see whether someone pushed in the meantime. |
 | `push --all-due` (the timer) when a registered repository's directory is gone, or holds another repository now | One line, `== /path: no such directory (deleted, or on a disk that is not mounted); not pushed` or `== /path: not this repository any more (it moved, or another took its place); not pushed`, and the run goes on. The other repository is not pushed or registered. Any gitdrop command in the moved repository records its new path. |
@@ -711,7 +772,7 @@ gitdrop push --dry-run               # "would push ..."
 | `push --force` | `plain --force is refused: it can overwrite work on the remote` | `--force-with-lease`, or `gitdrop git push --force`. |
 | `push origin +main` | `refspec "+main" forces the push, like --force: it can overwrite work on the remote` | `--force-with-lease`. |
 | a diverged branch, no terminal | `main: origin/main has commits that main does not; nothing pushed` | Add `--rebase`, `--merge`, `--keep-remote` or `--force-with-lease`. |
-| a branch whose upstream has another name | `feature: its upstream is origin/main, a branch with another name; nothing pushed` | `git branch --unset-upstream feature`, then `gitdrop push -u`; or `git config push.default upstream`. |
+| a branch whose upstream has another name | `feature: its upstream is origin/main, a branch with another name; nothing pushed` | `git branch --unset-upstream feature`, then `gitdrop push -u`; or set `push.default` to `upstream` (into the upstream) or `current` (to its own name). |
 | a tag, refspec or `--tags` without the guard (the hook is missing, not executable, or not gitdrop's) | `this push runs as git push, and the pre-push guard that checks its dates is not installed` | `gitdrop setup`, or `gitdrop git push ...`. |
 | `--no-verify` with a tag or refspec | `--no-verify would skip the pre-push guard that checks this push's dates` | `gitdrop git push --no-verify ...` |
 | `--rebase`/`--merge`/`--keep-remote` with a tag or refspec | `--rebase, --merge and --keep-remote work on branch pushes, not on tags or refspecs` | Push the branch and the tag separately. |
@@ -758,7 +819,13 @@ earliest time one is due. `git push --no-verify` skips it.
 [prepush_hook.txtar](internal/cli/testdata/script/prepush_hook.txtar),
 [prepush_edge.txtar](internal/cli/testdata/script/prepush_edge.txtar),
 [prepush_url.txtar](internal/cli/testdata/script/prepush_url.txtar),
-[prepush_path.txtar](internal/cli/testdata/script/prepush_path.txtar).
+[prepush_path.txtar](internal/cli/testdata/script/prepush_path.txtar),
+[prepush_own_commits.txtar](internal/cli/testdata/script/prepush_own_commits.txtar),
+[push_all_due_new_branch.txtar](internal/cli/testdata/script/push_all_due_new_branch.txtar),
+[push_all_due_bad_push_remote.txtar](internal/cli/testdata/script/push_all_due_bad_push_remote.txtar),
+[push_default_nothing.txtar](internal/cli/testdata/script/push_default_nothing.txtar),
+[push_default_matching.txtar](internal/cli/testdata/script/push_default_matching.txtar),
+[push_default_modes.txtar](internal/cli/testdata/script/push_default_modes.txtar).
 
 ## `fetch`, `clone` and `remote`
 
@@ -809,7 +876,7 @@ gitdrop branch -D feature               # -D: see the table
 | **GitHub's "Update branch"** | GitHub merges `main` into your branch. Your next push finds the branch diverged: it asks at a terminal and refuses elsewhere, as Git's push is rejected. | `gitdrop pull --no-rebase` (or `--rebase`), then push. |
 | **Stacked pull requests** (`feature2` built on `feature`), `feature` squash-merged | `feature2` still contains `feature`'s old commits. | `gitdrop rebase --onto origin/main feature feature2`, then `gitdrop push --force-with-lease`. Each commit keeps its time. |
 | **Reverting a merged pull request** | `gitdrop revert -m 1 <merge>` makes a scheduled revert commit, which pushes like any other. | Nothing special. |
-| **Checking out a pull request** | `gitdrop fetch origin pull/123/head:pr-123` and `gitdrop switch pr-123` work as in Git. | For a pull request from a fork, its commits are on no `origin` branch, so `push --all` or the timer would push `pr-123` to `origin` as a new branch. Delete it when done. |
+| **Checking out a pull request** | `gitdrop fetch origin pull/123/head:pr-123` and `gitdrop switch pr-123` work as in Git. | For a pull request from a fork, its commits are on no `origin` branch, so `push --all` would push `pr-123` to `origin` as a new branch (the timer would not: it never creates one). Delete it when done. |
 | **A protected branch** | The push is refused by GitHub (`GH006: Protected branch update failed`) with Git's exit status. Nothing changes locally. | Open a pull request instead. |
 
 **Checked by** `pr-squash-merge`, `pr-rebase-merge`, `pr-merge-commit`,
@@ -875,8 +942,13 @@ gitdrop pr merge 1 --squash -d      # squash, then delete the branch
 | `--title` not given | The only commit's subject, or else the branch name. |
 | The base is checked out with local changes that conflict | Refused: `cannot update main in <path>: ...`; nothing changes. |
 | The base is being rebased (or bisected) in a working tree | Refused: `cannot move main: cannot force update the branch 'main' used by worktree at <path>`; nothing changes. Finish or abort the rebase first. |
-| `pr diff` | `git diff base...head`: what the branch adds since it forked. |
-| A merged pull request | `pr view` and `pr diff` still show what was merged. |
+| `pr diff` | `git diff base...head <args>`: what the branch adds since it forked. The range goes first, so a path needs no `--` (`gitdrop pr diff 3 src/main.go`). An option whose value is the next argument goes after the number or with `=` (`--diff-filter=M`). |
+| A merged pull request | `pr view` and `pr diff` still show what was merged. `pr list`, `pr view` and `pr diff` only read the pull requests; they never rewrite `prs.json`. |
+| `pr merge --rebase` of an orphan branch (it starts at its own root commit) | Every commit is replayed onto the base, keeping its scheduled time. `--merge` and `--squash` refuse such a branch, as `git merge` refuses unrelated histories. |
+| `pr merge -d` while the branch is checked out | Merged, and the branch is kept with a reason: `Kept branch feature: it is checked out in <path>`, or, run from that working tree while another has the base, `Kept branch feature: it is checked out here, and main is checked out in <path>`. |
+| `pr merge` again after it was killed midway | Finishes: the pull request is marked merged, with no empty squash commit and no duplicate rebased commits. Like `git rebase`, `--rebase` skips any commit whose change the base already has. |
+| A branch already merged with `git merge` | `pr merge` marks the pull request merged and makes no commit. |
+| Commits made in another working tree while `pr merge` runs | Keep their own labels in `gitdrop queue`; only the merge's commits are labelled with the pull request. |
 
 **When it does not work**
 
@@ -900,7 +972,13 @@ gitdrop pr merge 1 --squash -d      # squash, then delete the branch
 [pr_rebase.txtar](internal/cli/testdata/script/pr_rebase.txtar),
 [pr_conflict.txtar](internal/cli/testdata/script/pr_conflict.txtar),
 [pr_merge_rebasing.txtar](internal/cli/testdata/script/pr_merge_rebasing.txtar),
-[pr_worktree.txtar](internal/cli/testdata/script/pr_worktree.txtar).
+[pr_worktree.txtar](internal/cli/testdata/script/pr_worktree.txtar),
+[pr_diff_paths.txtar](internal/cli/testdata/script/pr_diff_paths.txtar),
+[pr_list_readonly.txtar](internal/cli/testdata/script/pr_list_readonly.txtar),
+[pr_merge_orphan.txtar](internal/cli/testdata/script/pr_merge_orphan.txtar),
+[pr_merge_delete_here.txtar](internal/cli/testdata/script/pr_merge_delete_here.txtar),
+[pr_merge_rerun.txtar](internal/cli/testdata/script/pr_merge_rerun.txtar),
+[pr_merge_other_commits.txtar](internal/cli/testdata/script/pr_merge_other_commits.txtar).
 These have no Git counterpart to compare with.
 
 ---
@@ -1020,6 +1098,8 @@ gitdrop setup --global [--timer | --no-timer]      # anywhere
 | `--timer --no-timer` | `choose one of --timer and --no-timer` |
 
 **Checked by** [setup_uninstall.txtar](internal/cli/testdata/script/setup_uninstall.txtar),
+[setup_hook_old_edited.txtar](internal/cli/testdata/script/setup_hook_old_edited.txtar),
+[register_worktree.txtar](internal/cli/testdata/script/register_worktree.txtar),
 [timer.txtar](internal/cli/testdata/script/timer.txtar).
 
 ## `gitdrop doctor`
@@ -1055,12 +1135,15 @@ are kept unless you add `--purge`, which asks first (`--yes` skips the
 question). Commits are never touched: scheduled commits keep their dates.
 `--global` removes the catch-up timer and keeps everything else.
 
-**Edge cases.** If gitdrop's hook was edited since gitdrop wrote it,
-uninstall leaves it in place and says so (`Left pre-push hook ... alone: it
-was changed since gitdrop wrote it`); `--force-hooks` removes it anyway. A
-hook gitdrop did not write is never touched. A `cp -r` copy is a repository
-of its own (it gets its own ID the first time gitdrop runs there), so
-uninstall in it leaves the original registered and its queue alone.
+**Edge cases**
+
+| Situation | What happens |
+|---|---|
+| gitdrop's hook was edited since gitdrop wrote it | Left in place: `Left pre-push hook ... alone: it was changed since gitdrop wrote it`. `--force-hooks` removes it anyway. |
+| A hook gitdrop did not write | Never touched. |
+| `core.hooksPath` changed since setup (Husky's `.husky`, say) | Uninstall also removes gitdrop's hook from where setup put it (`.git/hooks/pre-push`), by the same rules, as long as that place is inside the repository. After a move the old place is left alone: another repository may be there now. |
+| An edited hook that an earlier uninstall left in `.git/hooks` | Git's default folder is always checked, so `gitdrop uninstall --force-hooks` still finds and removes it. |
+| A `cp -r` copy | A repository of its own (it gets its own ID the first time gitdrop runs there), so uninstall in it leaves the original registered and its queue alone. |
 
 **When it does not work**
 
@@ -1069,7 +1152,10 @@ uninstall in it leaves the original registered and its queue alone.
 | `--purge` with no terminal and no `--yes` | `--purge deletes this repository's queue, local pull requests and settings (...)` | Add `--yes`. |
 | `--global --purge` | `--purge is about a repository; --global removes the catch-up timer` | Two commands. |
 
-**Checked by** [setup_uninstall.txtar](internal/cli/testdata/script/setup_uninstall.txtar).
+**Checked by** [setup_uninstall.txtar](internal/cli/testdata/script/setup_uninstall.txtar),
+[uninstall_hooks_path.txtar](internal/cli/testdata/script/uninstall_hooks_path.txtar),
+[uninstall_copy.txtar](internal/cli/testdata/script/uninstall_copy.txtar),
+[copy_own_id.txtar](internal/cli/testdata/script/copy_own_id.txtar).
 
 ---
 
@@ -1158,6 +1244,7 @@ gitdrop's help. For `merge`, `rebase`, `cherry-pick`, `revert` and `pull`,
 | `GITDROP_CONFIG`, `GITDROP_STATE` | Use these directories for config and state (isolated setups, tests). |
 | `XDG_CONFIG_HOME`, `XDG_STATE_HOME` | The usual defaults for those directories. |
 | `GITDROP_NOW` | Fix gitdrop's clock (tests only; `doctor` warns). |
+| `GITDROP_TRACE=1` | Log every Git command gitdrop runs, with its duration, to stderr. |
 | `GIT_TERMINAL_PROMPT=0` | Set by the timer, so a push never waits for a password. |
 
 ---
@@ -1171,11 +1258,12 @@ Each is refused on purpose and comes with a hint and a way out
 |---|---|---|
 | `commit --date=<any date>` | Takes `--date YYYY-MM-DD [--at HH:MM]` only | gitdrop sets the dates. |
 | `commit --amend --reset-author` | Refused | It would re-date the commit outside the schedule. |
-| `rebase --ignore-date`, `--reset-author-date` | Refused | They would date every replayed commit now, making queued commits due at once. |
+| `rebase --ignore-date`, `--reset-author-date` (or abbreviated, `--ignore-d`) | Refused | They would date every replayed commit now, making queued commits due at once. |
 | `commit` on a detached HEAD | Refused | The commit would be on no branch's queue. |
 | `commit` in the middle of a rebase (not amend/fixup/squash) | Refused | Use `rebase --continue`. |
 | `commit` while a cherry-pick is stopped | Refused | It would lose the original's date. |
 | `commit` in a shallow clone | Refused | The day's count would be incomplete. |
+| `commit --date` while concluding a merge | Refused | A merge commit never counts and is dated after both sides. |
 | `push --force`, `push <remote> +<ref>` | Refused | They can overwrite the remote's work. Use `--force-with-lease`. |
 | tag and refspec pushes without the guard, or with `--no-verify` | Refused | Nothing would check their dates. |
 | an alias for `commit`, `push`, ... | Refused | It would run plain Git and skip gitdrop. |
@@ -1188,6 +1276,9 @@ Differences in result, where gitdrop does something Git would not:
 | `push` on a branch with no upstream | Refuses (unless `push.autoSetupRemote`) | Pushes to `origin` under the branch's name | A new branch's queue drains there, the timer's pushes included. |
 | `push --all` | Each branch to its own name on one remote | Each branch to its upstream and its push remote; a differently named upstream is refused | The queue drains into the upstream. |
 | `push --all-due` (the timer) on a branch whose remote branch is gone | (no such option) | Skips it with a message | Otherwise it re-creates every merged pull request's branch each hour. |
+| `push --all-due` (the timer) on a branch the remote does not have | (no such option) | Skips it with a message | Only your own push publishes a branch, so work in progress is not made public within the hour. |
+| `push --all-due` (the timer) on a branch whose push remote is not a configured remote | (no such option) | Skips it with a message | One typo must not fail the timer every hour. |
+| `push` with `push.default=matching` | Every same-name branch, a branch that is behind included (rejected) | Only branches with outgoing commits whose lane drains into that remote under the same name | The queue moves only branches with commits to send. |
 
 Differences in output, not in result:
 
@@ -1199,7 +1290,7 @@ Differences in output, not in result:
 # How this guide was checked
 
 **Plain Git as the judge.** `TestGitCompat`
-([compat_test.go](internal/cli/compat_test.go)) runs 194 scenarios. Each
+([compat_test.go](internal/cli/compat_test.go)) runs 195 scenarios. Each
 runs twice, in identical repositories with identical inputs: once as `git`,
 once as `gitdrop`. It then compares:
 
@@ -1222,12 +1313,13 @@ against real GitHub repositories: first a test account's, then a public
 scratch repository where GitHub itself merged the pull requests (squash,
 rebase, merge commit, "Update branch") and enforced branch protection. They
 used per-run ref names, ran in parallel, and each run deleted its refs and
-pull-request branches afterwards. The last full run, on 2026-12-25 after
-the audit fixes, passed 66 of 67: `pr-head-ref`'s plain `git fetch` of
+pull-request branches afterwards. A full run on 2026-12-25, after the
+audit fixes, passed 66 of 67: `pr-head-ref`'s plain `git fetch` of
 `pull/<n>/head` ran before GitHub had created that ref, on the `git` side,
 so it was not a gitdrop difference. The harness now waits for the ref, and
 all seven pull-request scenarios then passed. An earlier run had one such
-miss too, in `pull-merge`'s plain `git pull`, and reruns passed.
+miss too, in `pull-merge`'s plain `git pull`, and reruns passed. Full runs
+after each of the two review rounds, also on 2026-12-25, passed all 67.
 
 **Two flaws in the test itself, found and fixed on 2026-12-24.** Its state
 snapshot replaced every hex string with `H`, which also erased the commit,
@@ -1270,8 +1362,17 @@ A whole-repository audit after these runs found and fixed more, each also
 with a test that failed first: the timer and the guard, the daily count
 (`.mailmap`, reworded fixups, interrupted commits, reused messages, dry-run
 options), `revert -s`, `cherry-pick -m`, `pull --rebase=no`, `pr merge`
-during a rebase, `--keep-remote` across working trees, and others.
-[plan.md](plan.md) lists them as decisions 43 to 76.
+during a rebase, `--keep-remote` across working trees, and others. A review of
+that audit fixed the rest: the timer creating remote branches,
+`push.default=nothing`, the guard on URL pushes, abbreviated wrapper options,
+a commit taking over another terminal's commit, and uninstall after a
+`core.hooksPath` change. A second review round fixed what that one left:
+option values read as revisions, the fingerprint rule for a commit taken
+over while its editor stood open, two prompts taking one second,
+`push.default` `matching`, `current` and `upstream`, commands labelling
+another terminal's commits, pulls recording the remote's merges, five `pr`
+edge cases, and a history walk per branch on every command.
+[plan.md](plan.md) lists them as decisions 43 to 92.
 
 **Run it yourself**
 
@@ -1293,5 +1394,6 @@ author, a rebase merge's committer), whatever `GITDROP_COMPAT_EMAIL` says.
 
 The script tests (`go test ./internal/cli -run TestScripts`) cover what has
 no Git counterpart: the schedule, the queue, the prompt, the guard, pull
-requests, setup and the timer. [TESTING.md](TESTING.md) describes the
-random-history and concurrency tests.
+requests, setup and the timer. The README's
+[Development and testing](README.md#development-and-testing) section shows
+how to run the random-history, concurrency, fuzz and coverage checks.

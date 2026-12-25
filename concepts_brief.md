@@ -2,6 +2,7 @@
 
 * **Author:** Naveen77qwerty
 * **Date:** 2026-12-22
+* **Status:** a record of the decisions as they stood that day. Later changes are numbered decisions in [plan.md](plan.md); where the two differ, plan.md is current.
 
 ## Overview
 

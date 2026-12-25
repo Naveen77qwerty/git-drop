@@ -65,7 +65,7 @@ gitdrop: today (<today> UTC) has reached its limit of 3 commits.
 Schedule for <tomorrow> 00:00 UTC? [Enter = yes, YYYY-MM-DD [HH:MM] = another time, q = cancel]:
 ```
 
-Try each answer once: Enter takes the proposal; `q` prints `gitdrop: commit
+Try each answer once: Enter (or `y`) takes the proposal; `q` prints `gitdrop: commit
 canceled` and commits nothing; `2026-12-31 09:30` schedules exactly that; a
 date alone takes that day's first free hourly slot. Without a terminal (a
 script, an IDE) there is no question and the proposal is used.
@@ -80,7 +80,8 @@ gitdrop commit --date 2026-12-31 --at 14:30 -am "exactly 14:30 UTC"
 ```
 
 Refused, with nothing committed: a past date; a time before the commit it
-builds on; a full day named with `--date` (the hint offers `gitdrop force`).
+builds on; a full day named with `--date` (the hint offers `gitdrop force`);
+a time another commit already has (run the 14:30 line twice).
 
 ### 3.4 Amend, fixup, force
 
@@ -208,7 +209,9 @@ gitdrop uninstall --global        # removes it again
 The timer runs `gitdrop push --all-due` for every registered repository,
 including the sandbox's, so run `scripts/sandbox.sh --remove` first if you do
 not want the sandbox pushed. It never asks questions: a branch whose remote
-changed is skipped with a message in the journal.
+changed is skipped with a message in the journal, and so is a branch the
+remote does not have yet (only `gitdrop push` creates one) and a branch whose
+push remote is not a configured remote.
 
 ## 4. Clean up
 
@@ -245,3 +248,13 @@ State lives in `~/.local/state/gitdrop/` (`registry.json`, and
   the hook in that shared directory, so it guards every repository using it.
 - Plain `git commit` (not through gitdrop) is not scheduled; it is counted the
   next time gitdrop runs.
+- `push.default=matching` moves only branches with commits to send: a branch
+  that is behind, or whose upstream has another name, is left out, where Git
+  would try it.
+- After a stopped `cherry-pick` of several commits, `--continue` does not
+  re-date the remaining copies if they are out of order among themselves.
+- In `gitdrop pr diff`, an option whose value is the next argument goes after
+  the number or takes `=` (`--diff-filter=M`).
+- In a big repository, every branch with commits the remote lacks costs one
+  history walk per command; `git maintenance start` keeps a commit-graph that
+  makes it about three times faster.
