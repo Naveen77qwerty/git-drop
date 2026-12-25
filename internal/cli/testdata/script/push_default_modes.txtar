@@ -1,0 +1,53 @@
+# push.default decides where a push that names no branch goes, as with git
+# push. current: to the branch of the same name, whatever the upstream is.
+# upstream: to the upstream, so a push to another remote (named, or a push
+# remote) is refused in Git's words. simple refuses an upstream with another
+# name (push_upstream_name.txtar).
+
+exec git init -q --bare remote.git
+exec git init -q --bare other.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git remote add other $WORK/other.git
+exec git push -q -u origin main
+exec gitdrop setup
+exec git switch -qc feat origin/main
+exec gitdrop commit --allow-empty -qm feat-one
+
+# current: feat goes to origin/feat, not to its upstream origin/main.
+exec git config push.default current
+exec gitdrop push
+stdout '^feat: pushed 1 commit to origin/feat$'
+exec git -C $WORK/remote.git log --format=%s -1 main
+stdout '^base$'
+exec git -C $WORK/remote.git log --format=%s -1 feat
+stdout '^feat-one$'
+
+# upstream: a push to a remote that is not the upstream's is refused.
+exec git config push.default upstream
+env GITDROP_NOW=2026-12-22T10:05:00Z
+exec gitdrop commit --allow-empty -qm feat-two
+! exec gitdrop push other
+! stdout .
+stderr '^gitdrop: you are pushing to remote ''other'', which is not the upstream of your current branch ''feat'', without telling me what to push to update which remote branch$'
+stderr '^hint: name the branch to push: gitdrop push other feat$'
+exec git config branch.feat.pushRemote other
+! exec gitdrop push
+stderr 'you are pushing to remote ''other'', which is not the upstream'
+exec git config branch.feat.pushRemote nosuch
+! exec gitdrop push
+stderr 'feat pushes to "nosuch", which is not a configured remote'
+exec git config --unset branch.feat.pushRemote
+! exec git -C $WORK/other.git rev-parse -q --verify refs/heads/feat
+
+# Named, it goes there; with no remote named, to the upstream.
+exec gitdrop push other feat
+stdout '^feat: pushed 1 commit to other/feat$'
+exec gitdrop push
+stdout '^feat: pushed 1 commit to origin/main$'
+exec git -C $WORK/remote.git log --format=%s -1 main
+stdout '^feat-two$'

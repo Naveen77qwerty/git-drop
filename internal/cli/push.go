@@ -108,8 +108,11 @@ due commits from the oldest, and stops at the first commit scheduled for
 later. Nothing is rewritten; the remote simply receives fewer commits.
 
 With no arguments the current branch is pushed to its upstream (or, for a new
-branch, to origin under the same name). --all pushes every branch; --all-due
-pushes every branch of every registered repository (for a timer or cron job).
+branch, to origin under the same name); push.default=matching, current,
+upstream and nothing change that as they do for git push. --all pushes every
+branch; --all-due pushes every branch of every registered repository (for a
+timer or cron job), but never creates a remote branch: a new branch waits for
+an explicit push.
 
 If the remote branch has commits yours does not (a teammate pushed, or you
 amended or rebased pushed commits), gitdrop asks what to do: put yours on top
@@ -165,7 +168,7 @@ not installed.`,
 	fl.BoolVar(&f.all, "all", false, "push every branch of this repository")
 	fl.BoolVar(&f.all, "branches", false, "same as --all")
 	fl.StringVar(&repo, "repo", "", "the remote to push to, when no <remote> is given")
-	fl.BoolVar(&f.allDue, "all-due", false, "push every branch of every registered repository")
+	fl.BoolVar(&f.allDue, "all-due", false, "push every registered repository (only to remote branches that exist)")
 	fl.BoolVarP(&f.dryRun, "dry-run", "n", false, "show what would be pushed")
 	fl.BoolVarP(&f.setUpstream, "set-upstream", "u", false, "make the remote branch the upstream of a new branch")
 	fl.BoolVarP(&f.quiet, "quiet", "q", false, "pass --quiet to git push")
@@ -217,6 +220,7 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		remote = args[0]
 	}
 	var lanes []queue.Lane
+	var mode string // push.default, read for a push that names no branch
 	switch {
 	case f.all:
 		if len(args) > 1 || f.native() {
@@ -228,11 +232,22 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 			case f.allDue && l.Remote == "" && (l.Branch.PushRemote == "" || l.Branch.PushRemote == "."):
 				// No remote at all (a local-only repository): nowhere to push,
 				// and the timer must not fail for it every hour.
+			case f.allDue && l.Remote == "":
+				// The push remote is not a configured remote (a typo, a URL):
+				// an explicit push reports it; the timer must not fail every
+				// hour for it.
+				fmt.Fprintf(f.say(s), "%s: pushes to %q, which is not a configured remote; not pushed (fix branch.%s.pushRemote or remote.pushDefault)\n", l.Branch.Name, l.Branch.PushRemote, l.Branch.Name)
 			case f.allDue && l.Gone:
 				// After a squash or rebase merge the branch's commits are on no
 				// remote branch, so they look outgoing; the timer must not
 				// re-create the branch the remote deleted.
 				fmt.Fprintf(f.say(s), "%s: %s/%s is gone (deleted on the remote); not pushed\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
+			case f.allDue && l.Remote != "" && l.Base == "":
+				// Only an explicit push creates a remote branch: the timer must
+				// not publish a new branch, or re-create a fork branch that was
+				// deleted after its merge (Gone covers only the upstream).
+				// shortcut: trusts the last fetch, so a branch deleted on the remote but not yet pruned here is re-created; ask the remote (git ls-remote) if that is reported.
+				fmt.Fprintf(f.say(s), "%s: %s/%s does not exist yet; not pushed (run gitdrop push to create it)\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
 			case f.allDue && l.Remote != "" && pushRefspecs(s, l.Remote):
 				// remote.<name>.push sends pushes elsewhere (Gerrit's
 				// refs/for/main, a review step); the timer pushes straight
@@ -245,6 +260,24 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 	case f.native():
 		return pushNative(s, f, args)
 	case len(args) < 2:
+		if mode, _, err = git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, "push.default"); err != nil {
+			return GitError("cannot read push.default", err)
+		}
+		cur, ok := snap.Lane(s.repo.Branch)
+		if mode == "matching" && (remote != "" || ok && cur.Remote != "") {
+			// push.default=matching: git push pushes every branch the remote
+			// has under the same name (as last fetched here), to the current
+			// branch's push remote unless one is named.
+			if remote == "" {
+				remote = cur.Remote
+			}
+			for _, l := range snap.Lanes {
+				if l.Remote == remote && l.Base != "" && l.RemoteRef == "refs/heads/"+l.Branch.Name {
+					lanes = append(lanes, l)
+				}
+			}
+			break
+		}
 		if s.repo.Branch == "" {
 			return WithHint(UnsupportedError("HEAD is detached, so there is no branch to push"), "name one: gitdrop push <remote> <branch>")
 		}
@@ -277,9 +310,25 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		} else if ok {
 			return pushNative(s, f, args)
 		}
+		// push.default=nothing: git push refuses a push that names no branch.
+		// --all, --all-due and a push that names one are not affected.
+		if mode == "nothing" {
+			return WithHint(SafetyError(`you didn't specify any refspecs to push, and push.default is "nothing"`),
+				"name the branch to push: gitdrop push <remote> <branch>")
+		}
+		// push.default=upstream: git push refuses a push that names no
+		// branch to a remote that is not the upstream's.
+		if mode == "upstream" || mode == "tracking" {
+			if b := lanes[0].Branch; r != "" && b.Remote != "" && b.Remote != "." && r != b.Remote {
+				return WithHint(SafetyError(fmt.Sprintf("you are pushing to remote '%s', which is not the upstream of your current branch '%s', without telling me what to push to update which remote branch", r, b.Name)),
+					fmt.Sprintf("name the branch to push: gitdrop push %s %s", r, b.Name))
+			}
+		}
 	}
 	failed := 0
-	named := !f.all && len(args) > 1
+	// push.default=current pushes to the branch of the same name, as a
+	// named branch goes, whatever the upstream.
+	named := !f.all && (len(args) > 1 || mode == "current")
 	for _, l := range lanes {
 		if code, err := pushLane(s, l, remote, named, f); err != nil || code != 0 {
 			if err != nil {

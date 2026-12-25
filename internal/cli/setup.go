@@ -71,8 +71,9 @@ never replaced.
 --global sets up gitdrop itself (its config and state; run it anywhere) and
 offers the catch-up timer: a systemd user timer that runs
 "gitdrop push --all-due" every hour, and once after the machine was off, so
-commits leave when their time comes without you running push. --timer
-installs it without asking; --no-timer does not ask.`,
+commits leave when their time comes without you running push (a new
+branch needs one gitdrop push first). --timer installs it without asking;
+--no-timer does not ask.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w := cmd.OutOrStdout()

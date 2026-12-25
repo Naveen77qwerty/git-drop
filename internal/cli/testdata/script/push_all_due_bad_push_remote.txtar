@@ -1,0 +1,42 @@
+# The catch-up timer (push --all-due) skips a branch whose push remote is not
+# a configured remote (branch.<name>.pushRemote set to a typo, or to a URL)
+# with one line, instead of failing every hour; the other branches are
+# pushed and the run exits 0. An explicit push still reports it.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+exec git switch -qc feature
+exec git push -q -u origin feature
+exec gitdrop commit --allow-empty -qm wip
+exec git config branch.feature.pushRemote orign
+exec git switch -q main
+exec gitdrop commit --allow-empty -qm due
+
+env GITDROP_NOW=2026-12-22T10:01:00Z
+exec gitdrop push --all-due
+stdout '^feature: pushes to "orign", which is not a configured remote; not pushed \(fix branch.feature.pushRemote or remote.pushDefault\)$'
+stdout '^main: pushed 1 commit to origin/main$'
+! stderr 'not a configured remote'
+
+# A URL is not a configured remote either.
+exec git config branch.feature.pushRemote $WORK/remote.git
+exec gitdrop push --all-due
+stdout '^feature: pushes to ".*remote.git", which is not a configured remote; not pushed'
+! stderr 'not a configured remote'
+exec git -C $WORK/remote.git log --format=%s -1 feature
+stdout '^base$'
+
+# Pushed on purpose, it is still an error.
+exec git config branch.feature.pushRemote orign
+exec git switch -q feature
+! exec gitdrop push
+stderr 'feature pushes to "orign", which is not a configured remote'
+! exec gitdrop push --all
+stderr 'feature pushes to "orign", which is not a configured remote'

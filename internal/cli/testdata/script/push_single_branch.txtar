@@ -3,7 +3,8 @@
 # no remote-tracking branch for another branch it pushes. The queue would
 # never see such a push land: the commits stayed outgoing, and every later
 # push and every timer run reported them pushed again. gitdrop refuses the
-# push, push --all-due included, and the hint says how to fetch the branch.
+# push, and the hint says how to fetch the branch. The timer (push --all-due)
+# leaves such a branch alone: it never creates a remote branch.
 
 exec git init -q --bare remote.git
 exec git init -q seed
@@ -28,9 +29,9 @@ exec gitdrop commit -qm 'feature work'
 ! stdout .
 stderr '^gitdrop: feat: this clone does not fetch origin/feat, so gitdrop could not tell what reached it; nothing pushed$'
 stderr '^hint: add it to remote.origin.fetch: git remote set-branches --add origin feat, then push again \(if origin already has feat, git fetch origin first\)$'
-! exec gitdrop push --all-due
-! stdout pushed
-stderr 'this clone does not fetch origin/feat'
+exec gitdrop push --all-due
+stdout '^feat: origin/feat does not exist yet; not pushed \(run gitdrop push to create it\)$'
+! stdout ': pushed'
 exec git ls-remote --heads $WORK/remote.git feat
 ! stdout .
 

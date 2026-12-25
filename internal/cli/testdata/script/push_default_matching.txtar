@@ -1,0 +1,84 @@
+# push.default=matching makes git push (and git push <remote>) push every
+# branch that has a branch of the same name on that remote; the others are
+# left out. A bare push goes to the current branch's push remote. A branch
+# the remote cannot take is refused, the rest are still pushed, and the
+# push exits 1. gitdrop push does the same through the queue: from each
+# such branch only the due commits leave.
+
+exec git init -q --bare remote.git
+exec git init -q --bare other.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git remote add other $WORK/other.git
+exec git push -q -u origin main
+exec git push -q origin main:side
+exec git push -q other main:topic
+exec git branch side main
+exec git branch topic other/topic
+exec git branch local main
+exec gitdrop setup
+exec git config push.default matching
+exec git switch -q side
+exec gitdrop commit --allow-empty -qm side-one
+exec git switch -q topic
+exec gitdrop commit --allow-empty -qm topic-one
+exec git switch -q main
+exec gitdrop commit --allow-empty -qm main-one
+exec gitdrop commit --date 2026-12-23 --at 09:30 --allow-empty -qm main-later
+exec git switch -q local
+exec gitdrop commit --allow-empty -qm local-one
+
+# From local, which origin does not have: main and side are pushed, the due
+# commit only; local is left out, and so is topic (origin has no topic).
+env GITDROP_NOW=2026-12-22T10:01:00Z
+exec gitdrop push
+cmp stdout $WORK/matching-origin.txt
+exec git -C $WORK/remote.git log --format=%s -1 main
+stdout '^main-one$'
+exec git -C $WORK/remote.git log --format=%s -1 side
+stdout '^side-one$'
+! exec git -C $WORK/remote.git rev-parse -q --verify refs/heads/local
+! exec git -C $WORK/remote.git rev-parse -q --verify refs/heads/topic
+
+# A remote named on the command line: other has only topic.
+exec gitdrop push other
+stdout '^topic: pushed 1 commit to other/topic$'
+! stdout 'main|side|local'
+exec git -C $WORK/other.git log --format=%s -1 topic
+stdout '^topic-one$'
+
+# A bare push goes to the current branch's push remote: topic's is other.
+exec git switch -q topic
+env GITDROP_NOW=2026-12-22T10:05:00Z
+exec gitdrop commit --allow-empty -qm topic-two
+exec gitdrop push
+stdout '^topic: pushed 1 commit to other/topic$'
+! stdout 'main|side'
+
+# A branch the remote cannot take (side has commits origin/side lacks) is
+# refused; main still leaves, and the push exits 1, as git push does.
+exec git switch -q local
+exec git clone -q $WORK/remote.git $WORK/mate
+exec git -C $WORK/mate switch -q side
+exec git -C $WORK/mate commit -q --allow-empty -m mate
+exec git -C $WORK/mate push -q origin side
+exec git fetch -q origin
+exec git switch -q side
+exec gitdrop commit --allow-empty -qm side-two
+exec git switch -q local
+env GITDROP_NOW=2026-12-23T10:00:00Z
+! exec gitdrop push origin
+stdout '^main: pushed 1 commit to origin/main$'
+stderr '^gitdrop: side: origin/side has commits that side does not; nothing pushed$'
+exec git -C $WORK/remote.git log --format=%s -1 main
+stdout '^main-later$'
+exec git -C $WORK/remote.git log --format=%s -1 side
+stdout '^mate$'
+
+-- matching-origin.txt --
+main: pushed 1 commit to origin/main; 1 commit waits, next at 2026-12-23 09:30 UTC
+side: pushed 1 commit to origin/side
