@@ -1,0 +1,59 @@
+# The pre-push guard on a push to a URL, or to a remote with no
+# remote-tracking refs (never fetched, or a new empty repository). Nothing
+# says what such a remote already has, so every commit in the pushed history
+# would be checked, and one commit someone else dated in the future (a
+# clock running fast) would block the push. There the guard checks only your
+# own commits: those whose author or committer address, after .mailmap, is
+# yours. gitdrop never changes the committer, so a commit scheduled with
+# --author=<someone else> is still yours, and still held back.
+
+exec git init -q --bare upstream.git
+exec git init -q --bare url.git
+exec git init -q --bare fresh.git
+exec git init -q --bare empty.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+# A teammate whose clock runs a week fast, in the project's history.
+env GIT_AUTHOR_NAME=Mate GIT_AUTHOR_EMAIL=mate@example.com GIT_COMMITTER_NAME=Mate GIT_COMMITTER_EMAIL=mate@example.com
+gitat 2026-12-29T09:00:00Z commit -q --allow-empty -m mate-fast-clock
+env GIT_AUTHOR_NAME=Dev GIT_AUTHOR_EMAIL=dev@example.com GIT_COMMITTER_NAME=Dev GIT_COMMITTER_EMAIL=dev@example.com
+exec git remote add origin $WORK/upstream.git
+exec git push -q -u origin main
+exec gitdrop setup
+
+# Someone else's future commit does not block a push to a URL, or to a
+# remote never fetched.
+exec git push -q $WORK/url.git main
+exec git --git-dir=$WORK/url.git log --format=%s -1 main
+stdout '^mate-fast-clock$'
+exec git remote add fresh $WORK/fresh.git
+exec git push -q fresh main
+exec git --git-dir=$WORK/fresh.git log --format=%s -1 main
+stdout '^mate-fast-clock$'
+
+# Your own commit scheduled for later is still refused, and only it is listed.
+exec gitdrop commit --date 2026-12-30 --allow-empty -qm own-future
+! exec git push -q $WORK/empty.git main
+stderr 'refusing to push 1 commit scheduled for later:'
+stderr ' own-future$'
+! stderr 'mate-fast-clock'
+exec git remote add empty $WORK/empty.git
+! exec git push -q empty main
+stderr 'refusing to push 1 commit scheduled for later:'
+stderr ' own-future$'
+! stderr 'mate-fast-clock'
+
+# A commit scheduled with someone else as the author is still refused: you
+# are its committer.
+exec git reset -q --hard HEAD~1
+exec gitdrop commit --date 2026-12-30 '--author=Pair <pair@example.com>' --allow-empty -qm pair-work
+exec git log -1 --format='%ae %ce'
+stdout '^pair@example.com dev@example.com$'
+! exec git push -q $WORK/empty.git main
+stderr 'refusing to push 1 commit scheduled for later:'
+stderr ' pair-work$'
+! stderr 'mate-fast-clock'
+! exec git --git-dir=$WORK/empty.git rev-parse -q --verify refs/heads/main

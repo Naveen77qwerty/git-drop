@@ -608,7 +608,9 @@ const zeroOID = "0000000000000000000000000000000000000000"
 // prePush reads git's pre-push input ("<local ref> <local oid> <remote ref>
 // <remote oid>" per line) and fails if any commit that would be sent is
 // dated later than now. It checks every pushed ref (branches, tags, mirror
-// pushes) and the full range each would send, not just the tips.
+// pushes) and the full range each would send, not just the tips. On a push to
+// a URL, or to a remote with no remote-tracking refs, it checks only the
+// user's own commits.
 func prePush(opts Options, remote string, in io.Reader) error {
 	ctx := context.Background()
 	dir, err := opts.dir()
@@ -623,6 +625,30 @@ func prePush(opts Options, remote string, in io.Reader) error {
 	known := false
 	for _, r := range remotes {
 		known = known || r == remote
+	}
+	// Nothing says what a URL, or a remote never fetched (or new and empty),
+	// already has, so its whole history counts as sent, and someone else's
+	// commit dated in the future there (a wrong clock) would block the push.
+	// mine, when set, limits the check to the user's own commits: authored
+	// or committed by them, after .mailmap, as the daily count tells. The
+	// committer matters: gitdrop never changes it, so a commit scheduled
+	// with --author=<someone> is still the user's.
+	var tracked map[string]string
+	if known {
+		if tracked, err = git.TrackingRefs(ctx, opts.Git, dir, remote); err != nil {
+			return GitError("cannot list the remote-tracking refs of "+remote, err)
+		}
+	}
+	mine := ""
+	if len(tracked) == 0 {
+		id, err := git.AuthorIdentity(ctx, opts.Git, dir)
+		if err != nil {
+			return WithHint(GitError("cannot determine who you are", err),
+				"set your identity: git config --global user.email you@example.com")
+		}
+		if mine, err = git.MappedEmail(ctx, opts.Git, dir, id); err != nil {
+			return GitError("cannot read .mailmap", err)
+		}
 	}
 	seen := map[string]bool{}
 	var late []git.Commit
@@ -658,6 +684,9 @@ func prePush(opts Options, remote string, in io.Reader) error {
 			return GitError("cannot list the commits being pushed", err)
 		}
 		for _, c := range commits {
+			if mine != "" && !strings.EqualFold(c.MappedEmail, mine) && !strings.EqualFold(c.MappedCommitterEmail, mine) {
+				continue
+			}
 			if c.Latest().After(now) && !seen[c.ID] {
 				seen[c.ID] = true
 				late = append(late, c)

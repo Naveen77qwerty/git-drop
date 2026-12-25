@@ -31,6 +31,8 @@ type Commit struct {
 	// MappedEmail is the author email after .mailmap (%aE), used to decide
 	// whether a commit is the current user's.
 	MappedEmail string
+	// MappedCommitterEmail is the committer email after .mailmap (%cE).
+	MappedCommitterEmail string
 }
 
 // Latest returns the later of the author and committer dates: the moment from
@@ -44,12 +46,12 @@ func (c Commit) Latest() time.Time {
 
 // commitFormat is NUL-delimited so no field value can be confused with a
 // separator. Raw dates ("<unix-seconds> <+hhmm>") reproduce the stored
-// timestamp and offset exactly. %an/%ae are the stored identities; %aE is the
-// author email after .mailmap.
-const commitFormat = "%H%x00%P%x00%T%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%s%x00%aE"
+// timestamp and offset exactly. %an/%ae are the stored identities; %aE and
+// %cE are the author and committer emails after .mailmap.
+const commitFormat = "%H%x00%P%x00%T%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%s%x00%aE%x00%cE"
 
 // commitFields is the number of NUL-separated fields commitFormat produces.
-const commitFields = 11
+const commitFields = 12
 
 // ReadCommit returns the metadata of the commit named by rev (a commit ID,
 // branch, tag or other revision). A value that could be read as an option is
@@ -116,14 +118,15 @@ func parseFields(f []string) (Commit, error) {
 		return Commit{}, fmt.Errorf("commit %s committer date: %w", f[0], err)
 	}
 	c := Commit{
-		ID:            f[0],
-		Tree:          f[2],
-		Author:        Identity{Name: f[3], Email: f[4]},
-		AuthorDate:    authorDate,
-		Committer:     Identity{Name: f[6], Email: f[7]},
-		CommitterDate: committerDate,
-		Subject:       f[9],
-		MappedEmail:   f[10],
+		ID:                   f[0],
+		Tree:                 f[2],
+		Author:               Identity{Name: f[3], Email: f[4]},
+		AuthorDate:           authorDate,
+		Committer:            Identity{Name: f[6], Email: f[7]},
+		CommitterDate:        committerDate,
+		Subject:              f[9],
+		MappedEmail:          f[10],
+		MappedCommitterEmail: f[11],
 	}
 	if f[1] != "" {
 		c.Parents = strings.Split(f[1], " ")

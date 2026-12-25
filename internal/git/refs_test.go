@@ -72,7 +72,7 @@ func TestLogOrderAndFields(t *testing.T) {
 
 func TestMailmapAppliesToMappedEmail(t *testing.T) {
 	r := testutil.NewRepo(t)
-	r.Write(".mailmap", "Test Author <canonical@example.com> <author@example.com>\n")
+	r.Write(".mailmap", "Test Author <canonical@example.com> <author@example.com>\nTest Committer <canonical-committer@example.com> <committer@example.com>\n")
 	r.Git("add", ".mailmap")
 	r.Git("commit", "-q", "-m", "mailmap")
 	got, err := Log(bg, NewRunner(), r.Dir, "-1")
@@ -81,6 +81,9 @@ func TestMailmapAppliesToMappedEmail(t *testing.T) {
 	}
 	if got[0].Author.Email != "author@example.com" || got[0].MappedEmail != "canonical@example.com" {
 		t.Errorf("emails = %q / %q", got[0].Author.Email, got[0].MappedEmail)
+	}
+	if got[0].Committer.Email != "committer@example.com" || got[0].MappedCommitterEmail != "canonical-committer@example.com" {
+		t.Errorf("committer emails = %q / %q", got[0].Committer.Email, got[0].MappedCommitterEmail)
 	}
 }
 
