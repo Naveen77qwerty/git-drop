@@ -25,3 +25,11 @@ stdout '^Signed-off-by: Dev <dev@example.com>$'
 ! exec gitdrop revert HEAD..HEAD
 stderr 'there is nothing to revert in HEAD..HEAD'
 ! stderr 'Usage:'
+
+# In -sX ours, -s is --signoff and -X (--strategy-option) takes the next
+# argument: ours is its value, not a revision.
+exec gitdrop revert --no-edit -sX ours HEAD
+stderr '#3 queued for 2026-12-24 00:00 UTC'
+exec git log -1 --format=%B
+stdout '^This reverts commit [0-9a-f]+\.$'
+stdout '^Signed-off-by: Dev <dev@example.com>$'

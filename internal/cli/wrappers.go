@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,57 +13,71 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// valueOptions are options of merge, cherry-pick, revert and pull whose value
-// is the next argument, so it is not mistaken for a revision.
-var valueOptions = map[string]bool{
-	"-m": true, "--message": true, "-F": true, "--file": true,
-	"-s": true, "--strategy": true, "-X": true, "--strategy-option": true,
-	"--cleanup": true, "--into-name": true, "--mainline": true,
-	"--upstream": true, "--onto": true, "-x": false,
+// cmdOpts says how a Git command reads its options (see git <command> -h).
+type cmdOpts struct {
+	// vals are the short options that take a value, or an optional one
+	// like -S[<keyid>]: in a cluster such as -xm, the rest of the cluster
+	// after one of them is its value.
+	vals string
+	// long are the long options that take a value, which is the next
+	// argument when not given after "=" (not one whose value is optional,
+	// like --gpg-sign[=<keyid>]).
+	long []string
+	// exact is set when Git takes no abbreviation of a long option.
+	exact bool
 }
 
-// positional returns the arguments that are not options or option values.
-func positional(args []string) []string {
-	var out []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--":
-			return append(out, args[i+1:]...)
-		case valueOptions[a]:
-			i++
-		case strings.HasPrefix(a, "-"):
-		default:
-			out = append(out, a)
-		}
-	}
-	return out
+var (
+	mergeValues  = cmdOpts{vals: "smXFS", long: []string{"cleanup", "strategy", "strategy-option", "message", "file", "into-name"}}
+	rebaseValues = cmdOpts{vals: "CsXxrS"}
+	// cherry-pick and revert, whose -s is --signoff (--empty is
+	// cherry-pick's). Git parses them with KEEP_UNKNOWN_OPT, so an
+	// abbreviation is unknown to them.
+	pickValues = cmdOpts{vals: "mXS", long: []string{"cleanup", "mainline", "strategy", "strategy-option", "empty"}, exact: true}
+	pullValues = cmdOpts{vals: "rsXSjo"}
+)
+
+// hasOpt reports whether args hold the option with short letter c (0 if it
+// has none) and long name long, read as lastOpt reads them.
+func hasOpt(args []string, c byte, long string, o cmdOpts) bool {
+	at, _, _ := lastOpt(args, c, long, o)
+	return at >= 0
 }
 
-// pickOpt reports whether cherry-pick args hold the short option c, alone or
-// in a cluster such as -xm, or the long option long or an abbreviation of it,
-// as Git reads them.
-func pickOpt(args []string, c byte, long string) bool {
-	for _, a := range args {
+// lastOpt finds the last use in args of the option with short letter c (0 if
+// it has none) and long name long, read as Git reads options: the long name
+// or any prefix of it (an ambiguous prefix is an error in Git), or only the
+// name if o.exact, but not its negation --no-...; and c alone or in a cluster
+// such as -sn, which ends at a letter in o.vals. Nothing after "--" is an
+// option. It returns the argument's index, or -1, and the value given there:
+// after "=", or the rest of the cluster if c takes a value.
+func lastOpt(args []string, c byte, long string, o cmdOpts) (at int, val string, hasVal bool) {
+	at = -1
+	for i, a := range args {
 		switch {
 		case a == "--":
-			return false
+			return at, val, hasVal
 		case strings.HasPrefix(a, "--"):
-			if name, _, _ := strings.Cut(a[2:], "="); name != "" && strings.HasPrefix(long, name) {
-				return true
+			if name, v, ok := strings.Cut(a[2:], "="); name != "" && (name == long || !o.exact && strings.HasPrefix(long, name)) {
+				at, val, hasVal = i, v, ok
 			}
 		case strings.HasPrefix(a, "-"):
 			for j := 1; j < len(a); j++ {
+				takesValue := strings.IndexByte(o.vals, a[j]) >= 0
 				if a[j] == c {
-					return true
+					at, val, hasVal = i, "", false
+					if takesValue {
+						val, hasVal = a[j+1:], j+1 < len(a)
+					}
+					break
 				}
-				if strings.IndexByte("mXS", a[j]) >= 0 {
+				if takesValue {
 					break // the rest of the cluster is this option's value
 				}
 			}
 		}
 	}
-	return false
+	return at, val, hasVal
 }
 
 func hasAny(args []string, opts ...string) bool {
@@ -116,12 +131,13 @@ Merge commits never count toward the daily limit. If the merge stops on a
 conflict, resolve it and finish with gitdrop commit (or gitdrop merge
 --continue).`,
 		func(s *session, args []string) error {
-			if hasAny(args, "--abort", "--quit") {
+			if hasOpt(args, 0, "abort", mergeValues) || hasOpt(args, 0, "quit", mergeValues) {
 				return plain(s, append([]string{"merge"}, args...)...)
 			}
-			revs := append([]string{"HEAD"}, positional(args)...)
+			_, sides := splitRevs(args, mergeValues)
+			revs := append([]string{"HEAD"}, sides...)
 			switch {
-			case hasAny(args, "--continue"):
+			case hasOpt(args, 0, "continue", mergeValues):
 				revs = append(revs, "MERGE_HEAD")
 			case slices.Contains(args, "-"):
 				revs = append(revs, "@{-1}") // git merge - merges the previous branch
@@ -140,11 +156,12 @@ keeps its scheduled time instead of taking "now". Queue entries follow their
 commits to the new IDs (the author, time and subject identify them). A rebase
 with nothing to do leaves the commits alone. --ignore-date is refused.`,
 		func(s *session, args []string) error {
-			if hasAny(args, "--ignore-date", "--reset-author-date") {
+			if hasOpt(args, 0, "ignore-date", rebaseValues) || hasOpt(args, 0, "reset-author-date", rebaseValues) {
 				return WithHint(UnsupportedError("--ignore-date would date every replayed commit now, skipping the schedule"),
 					"gitdrop rebase keeps each commit's scheduled time; to move one commit, use gitdrop commit --amend --date YYYY-MM-DD (plain Git: `gitdrop git rebase`)")
 			}
-			control := hasAny(args, "--continue", "--abort", "--skip", "--quit", "--edit-todo", "--show-current-patch")
+			control := slices.ContainsFunc([]string{"continue", "abort", "skip", "quit", "edit-todo", "show-current-patch"},
+				func(o string) bool { return hasOpt(args, 0, o, rebaseValues) })
 			gitArgs := []string{"rebase"}
 			if !control && !rebaseIsNoop(s, args) {
 				gitArgs = append(gitArgs, "--committer-date-is-author-date")
@@ -196,17 +213,50 @@ func newCherryPickCommand(opts Options) *cobra.Command {
 its copy count once) and gets a committer date no earlier than the branch tip,
 so the branch stays in order.`,
 		func(s *session, args []string) error {
-			if hasAny(args, "--abort", "--quit") {
+			if hasOpt(args, 0, "abort", pickValues) || hasOpt(args, 0, "quit", pickValues) {
 				return plain(s, append([]string{"cherry-pick"}, args...)...)
 			}
-			if pickOpt(args, 'm', "mainline") && !pickOpt(args, 'n', "no-commit") {
+			if hasOpt(args, 'm', "mainline", pickValues) && !hasOpt(args, 'n', "no-commit", pickValues) {
 				return WithHint(UnsupportedError("a copy of a merge is a new commit that would count without a slot (merges never count, so it is not a copy of a counted commit)"),
 					"run `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit` to give it a slot")
 			}
-			when := later(s.now, s.floorAfter("HEAD"))
-			env := []string{"GIT_COMMITTER_DATE=" + git.FormatDate(when)}
+			_, revs := splitRevs(args, pickValues)
+			env := []string{"GIT_COMMITTER_DATE=" + git.FormatDate(pickDate(s, revs))}
 			return runRecorded(s, state.KindCherryPick, "gitdrop cherry-pick", env, append([]string{"cherry-pick"}, args...)...)
 		})
+}
+
+// pickDate returns the committer date for the copies git cherry-pick makes
+// of revs: the later of now and the floor after HEAD, raised to the author
+// date of a pick that a later pick's author date precedes. A copy keeps the
+// original's author date and is dated by the later of its two dates, so the
+// copies stay in order.
+func pickDate(s *session, revs []string) time.Time {
+	when := later(s.now, s.floorAfter("HEAD"))
+	args := []string{"rev-list", "--no-walk=unsorted", "--format=%at"}
+	for _, r := range revs {
+		if strings.Contains(r, "..") || strings.HasPrefix(r, "^") {
+			args = []string{"rev-list", "--reverse", "--format=%at"} // a range: git picks it oldest first
+			break
+		}
+	}
+	res, err := s.opts.Git.Run(s.ctx, s.repo.Root, append(append(args, revs...), "--")...)
+	if err != nil {
+		return when // Git says what is wrong with revs
+	}
+	var peak time.Time
+	for _, line := range strings.Split(string(res.Stdout), "\n") {
+		sec, err := strconv.ParseInt(line, 10, 64)
+		if err != nil {
+			continue // a "commit <id>" line
+		}
+		at := time.Unix(sec, 0).In(s.zone)
+		if at.Before(peak) {
+			when = later(when, peak)
+		}
+		peak = later(peak, at)
+	}
+	return when
 }
 
 func newRevertCommand(opts Options) *cobra.Command {
@@ -216,17 +266,21 @@ gitdrop commit (a full day moves it to the next day with room). Reverting
 several commits makes one revert commit at a time, each scheduled in turn.
 Finishing a stopped revert with --continue also takes a slot.`,
 		func(s *session, args []string) error {
-			if hasAny(args, "--abort", "--quit", "--skip") {
+			if hasOpt(args, 0, "abort", pickValues) || hasOpt(args, 0, "quit", pickValues) || hasOpt(args, 0, "skip", pickValues) {
 				return plain(s, append([]string{"revert"}, args...)...)
 			}
-			if hasAny(args, "--no-commit", "-n") {
+			if hasOpt(args, 'n', "no-commit", pickValues) {
 				// Only the index changes; the commit made afterwards takes the slot.
 				return runRecorded(s, state.KindRevert, "gitdrop revert", nil, append([]string{"revert"}, args...)...)
 			}
-			if hasAny(args, "--continue") {
+			if hasOpt(args, 0, "continue", pickValues) {
 				return revertOne(s, append([]string{"revert"}, args...))
 			}
-			flags, revs := splitRevs(args)
+			flags, revs := splitRevs(args, pickValues)
+			if len(revs) == 0 {
+				// Git prints its usage, or reports an option it does not know.
+				return plain(s, append([]string{"revert"}, args...)...)
+			}
 			commits, err := revertOrder(s, revs)
 			if err != nil {
 				return err
@@ -258,21 +312,20 @@ func revertOne(s *session, args []string) error {
 	})
 }
 
-// splitRevs separates git revert's options from the revisions to revert.
-func splitRevs(args []string) (flags, revs []string) {
+// splitRevs separates a command's options, with their values, from its
+// other arguments, the revisions.
+func splitRevs(args []string, o cmdOpts) (flags, revs []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--":
 			return flags, append(revs, args[i+1:]...)
-		case valueOptions[a] && a != "-s": // revert's -s is --signoff
+		case strings.HasPrefix(a, "-"):
 			flags = append(flags, a)
-			if i+1 < len(args) {
+			if takesNext(a, o) && i+1 < len(args) {
 				i++
 				flags = append(flags, args[i])
 			}
-		case strings.HasPrefix(a, "-"):
-			flags = append(flags, a)
 		default:
 			revs = append(revs, a)
 		}
@@ -280,13 +333,29 @@ func splitRevs(args []string) (flags, revs []string) {
 	return flags, revs
 }
 
+// takesNext reports whether option a takes the next argument as its value,
+// as Git reads it: a long option in o.long (or a prefix of one, unless
+// o.exact) with no "=", or a cluster whose first letter in o.vals is its
+// last (except -S[<keyid>], whose value is optional; before the end, the
+// rest of the cluster is the value).
+func takesNext(a string, o cmdOpts) bool {
+	if name, ok := strings.CutPrefix(a, "--"); ok {
+		return !strings.Contains(name, "=") && slices.ContainsFunc(o.long, func(l string) bool {
+			return l == name || !o.exact && strings.HasPrefix(l, name)
+		})
+	}
+	for j := 1; j < len(a); j++ {
+		if strings.IndexByte(o.vals, a[j]) >= 0 {
+			return j == len(a)-1 && a[j] != 'S'
+		}
+	}
+	return false
+}
+
 // revertOrder lists the commits git revert would revert, in its order: the
 // commits named, in the order given, or, when a range is given, every commit
 // in it, newest first.
 func revertOrder(s *session, revs []string) ([]string, error) {
-	if len(revs) == 0 {
-		return nil, UsageError("name the commits to revert")
-	}
 	args := []string{"rev-list", "--no-walk=unsorted"}
 	for _, r := range revs {
 		if strings.Contains(r, "..") || strings.HasPrefix(r, "^") {
@@ -321,22 +390,21 @@ pull rebases, replayed commits keep their author dates; the queue follows them.`
 
 // pullRebases reports whether git pull with args would rebase rather than merge.
 func pullRebases(s *session, args []string) bool {
-	for i := len(args) - 1; i >= 0; i-- {
-		a := args[i]
-		switch {
-		case a == "--no-rebase":
+	at, val, hasVal := lastOpt(args, 'r', "rebase", pullValues)
+	no, _, _ := lastOpt(args, 0, "no-rebase", pullValues)
+	switch {
+	case no > at:
+		return false
+	case at >= 0 && !hasVal:
+		return true
+	case at >= 0:
+		// Git's false values for an option's argument; anything else
+		// (true, merges, interactive, ...) rebases.
+		switch strings.ToLower(val) {
+		case "", "false", "no", "off", "0":
 			return false
-		case a == "-r" || a == "--rebase":
-			return true
-		case strings.HasPrefix(a, "--rebase="):
-			// Git's false values for an option's argument; anything else
-			// (true, merges, interactive, ...) rebases.
-			switch strings.ToLower(strings.TrimPrefix(a, "--rebase=")) {
-			case "", "false", "no", "off", "0":
-				return false
-			}
-			return true
 		}
+		return true
 	}
 	for _, key := range []string{"branch." + s.repo.Branch + ".rebase", "pull.rebase"} {
 		if v, ok, _ := git.ConfigGet(s.ctx, s.opts.Git, s.repo.Root, key); ok {

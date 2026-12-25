@@ -1,0 +1,67 @@
+# For git revert, -sn is -s -n (--signoff --no-commit): Git reverts into the
+# index and makes no commit, so the revert takes no slot; the commit made
+# afterwards does. gitdrop saw -n only standing alone, so it scheduled a
+# revert commit that was never made, and at a terminal asked when.
+# (TEST_TTY=1 makes gitdrop prompt here, reading answers from stdin.)
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+edit b.txt one
+exec git add b.txt
+gitat 2026-12-01T10:00:00Z commit -qm one
+exec gitdrop limit 1
+edit a.txt today
+exec gitdrop commit -qam today
+
+env TEST_TTY=1
+exec gitdrop revert -sn HEAD~1
+! stderr 'Schedule for'
+exec git log -1 --format=%s
+stdout '^today$'
+exec git diff --cached --name-status
+stdout '^D\s+b\.txt$'
+env TEST_TTY=
+exec gitdrop commit -qm 'revert one'
+stderr '#2 queued for 2026-12-23 00:00 UTC \(today is full; 1 of 1 on 2026-12-23\)'
+
+# With no commit to revert, Git prints its usage (exit 129). gitdrop hands
+# it the command line unchanged, with no slot and no question.
+env TEST_TTY=1
+! exec gitdrop revert --no-edit
+stderr 'usage: git revert'
+! stderr 'name the commits|Schedule for'
+env TEST_TTY=
+
+# Unlike merge, rebase and pull, git revert and git cherry-pick take no
+# abbreviations of long options (they pass options they do not know on to
+# the revision walk), so --cont is not --continue. gitdrop hands it to Git,
+# which says so, without first asking when to schedule a revert commit on
+# this full day, and the stopped revert is still there to finish.
+cp $WORK/c-one c.txt
+exec git add c.txt
+gitat 2026-12-01T11:00:00Z commit -qm 'c one'
+cp $WORK/c-two c.txt
+gitat 2026-12-01T12:00:00Z commit -qam 'c two'
+! exec gitdrop revert --no-edit HEAD~1
+cp $WORK/c-resolved c.txt
+exec git add c.txt
+env TEST_TTY=1
+! exec gitdrop revert --cont
+stderr 'usage: git revert'
+! stderr 'Schedule for'
+env TEST_TTY=
+exec git log -1 --format=%s
+stdout '^c two$'
+exec gitdrop revert --continue --no-edit
+exec git log -1 --format=%s
+stdout '^Revert "c one"$'
+
+-- c-one --
+one
+-- c-two --
+two
+-- c-resolved --
+resolved

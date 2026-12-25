@@ -1,0 +1,29 @@
+# Git takes any unambiguous prefix of a long option: --cont is --continue.
+# gitdrop read only the full spelling, so a merge finished with gitdrop
+# merge --cont was dated as a bare merge of the upstream: now, before the
+# merged commit scheduled for tomorrow.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+exec git switch -qc feature
+edit a.txt feature
+exec gitdrop commit --date 2026-12-23 --at 15:00 -qam 'feature for tomorrow'
+exec git switch -q main
+edit a.txt main
+exec gitdrop commit -qam 'main edits a'
+
+! exec gitdrop merge feature
+stdout 'CONFLICT'
+cp $WORK/resolved a.txt
+exec git add a.txt
+exec gitdrop merge --cont
+exec git log -1 --format='%s|%ad|%cd' --date=iso-strict
+stdout '^Merge branch .feature.\|2026-12-23T15:00:01Z\|2026-12-23T15:00:01Z$'
+
+-- resolved --
+base
+resolved

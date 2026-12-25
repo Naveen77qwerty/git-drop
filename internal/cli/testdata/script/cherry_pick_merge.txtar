@@ -23,11 +23,15 @@ stderr 'a copy of a merge is a new commit that would count without a slot'
 stderr 'gitdrop cherry-pick -n -m 1'
 ! exec gitdrop cherry-pick --mainline=1 feature
 ! exec gitdrop cherry-pick -m1 feature
-# Git also reads a cluster ending in m (-xm 1) and an abbreviation (--main).
+# Git also reads a cluster ending in m (-xm 1).
 ! exec gitdrop cherry-pick -xm 1 feature
 stderr 'a copy of a merge'
+# But git cherry-pick takes no abbreviation of a long option, so --main is
+# not --mainline: Git refuses the command line (1 is not a revision) and
+# makes no commit.
 ! exec gitdrop cherry-pick --main 1 feature
-stderr 'a copy of a merge'
+! stderr 'a copy of a merge'
+stderr 'bad revision .1.'
 exec git log --format=%s -1
 stdout '^base$'
 

@@ -39,3 +39,10 @@ exec git fetch -q
 exec gitdrop merge -q --no-edit
 exec git log -1 --format='%s|%ad' --date=iso-strict
 stdout '^Merge remote-tracking branch .*origin/main.\|2026-12-29T09:00:01Z$'
+
+# -qm msg is -q -m msg: msg is the message, not a side, so this is still a
+# bare merge of the upstream.
+exec git reset -q --hard HEAD~1
+exec gitdrop merge -qm msg
+exec git log -1 --format='%s|%ad' --date=iso-strict
+stdout '^msg\|2026-12-29T09:00:01Z$'

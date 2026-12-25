@@ -1,0 +1,52 @@
+# Git takes any unambiguous prefix of a long option: --ignore-d is
+# --ignore-date and --cont is --continue. gitdrop read only the full
+# spellings. It let --ignore-d through, so every replayed commit was dated
+# now and a commit scheduled for later fell due early. And it added
+# --committer-date-is-author-date to --cont, which Git refuses next to an
+# action.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+exec git switch -qc feature
+edit f.txt feature
+exec git add f.txt
+exec gitdrop commit --date 2026-12-23 -qm 'feature for tomorrow'
+exec git switch -q main
+edit m.txt main
+exec git add m.txt
+exec gitdrop commit -qm 'main moves on'
+exec git switch -q feature
+
+! exec gitdrop rebase --ignore-d main
+stderr '--ignore-date would date every replayed commit now'
+! exec gitdrop rebase --reset-a main
+stderr '--ignore-date would date every replayed commit now'
+exec git log --format='%s|%ad|%cd' --date=iso-strict
+cmp stdout $WORK/unchanged.golden
+
+# A rebase stopped by a conflict finishes with --cont, and the replayed
+# commit keeps its scheduled time.
+exec git switch -q main
+cp $WORK/f-main f.txt
+exec git add f.txt
+exec gitdrop commit -qm 'main adds f'
+exec git switch -q feature
+! exec gitdrop rebase main
+cp $WORK/f-resolved f.txt
+exec git add f.txt
+exec gitdrop rebase --cont
+exec git log -2 --format='%s|%ad|%cd' --date=iso-strict
+stdout '^feature for tomorrow\|2026-12-23T00:00:00Z\|2026-12-23T00:00:00Z$'
+stdout '^main adds f\|'
+
+-- unchanged.golden --
+feature for tomorrow|2026-12-23T00:00:00Z|2026-12-23T00:00:00Z
+base|2026-12-01T09:00:00Z|2026-12-01T09:00:00Z
+-- f-main --
+main
+-- f-resolved --
+resolved

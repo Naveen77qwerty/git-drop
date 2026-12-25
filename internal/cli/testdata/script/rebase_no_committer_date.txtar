@@ -1,0 +1,37 @@
+# gitdrop rebase puts --committer-date-is-author-date before the user's
+# options, so --no-committer-date-is-author-date wins, as in Git: replayed
+# commits get now as their committer date. Each keeps its author date, so a
+# commit scheduled for later is still held: the queue has it due at its
+# time, and the pre-push guard dates a commit by the later of its two dates.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec gitdrop setup
+
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit --date 2026-12-23 -qm 'feature later'
+
+env GITDROP_NOW=2026-12-22T11:00:00Z
+exec git switch -q main
+edit m.txt 1
+exec git add m.txt
+gitat 2026-12-01T10:00:00Z commit -qm 'main moves on'
+
+exec git switch -q feature
+exec gitdrop rebase -q --no-committer-date-is-author-date main
+exec git log -1 --format='%s|%ad|%cd' --date=iso-strict
+stdout '^feature later\|2026-12-23T00:00:00Z\|2026-12-22T11:00:00Z$'
+
+exec gitdrop queue
+stdout '#1 .* waiting +commit +feature later'
+! exec git push -q origin feature
+stderr 'refusing to push 1 commit scheduled for later:'
+stderr 'feature later'

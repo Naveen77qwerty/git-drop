@@ -141,6 +141,9 @@ gat "@1797762000 +0000" merge -q --no-ff "$FEAT" -m "merge feat"; step revert -m
 put a.txt base; git add a.txt; step revert --continue`},
 	{name: "revert-conflict-abort", script: `ac a.txt one first; ac a.txt two second; step revert --no-edit HEAD~1; step revert --abort`},
 	{name: "revert-edit", script: `ac b.txt 1 b; GIT_EDITOR="sed -i 1s/.*/undo-b/" step revert --edit HEAD`},
+	// No commit named, or an abbreviation (Git takes none for revert and
+	// cherry-pick): Git's usage and exit status 129.
+	{name: "revert-no-commits", script: `ac b.txt 1 b; same revert; same revert --no-edit; same revert --cont; same cherry-pick --cont`},
 
 	// ---- pull -----------------------------------------------------------
 	{name: "pull-fast-forward", remote: true, script: `mate ac m.txt 1 mate; mate git push -q origin "$MAIN" 2>/dev/null; step pull`},
