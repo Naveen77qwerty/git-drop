@@ -3,7 +3,10 @@ package queue
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -386,5 +389,32 @@ func TestLaneWithCommitDatesRunningBackwards(t *testing.T) {
 			ids = append(ids, c.Subject)
 		}
 		t.Fatalf("main's lane = %q, want none: every commit is on origin/b1", ids)
+	}
+}
+
+// A branch whose tip the remote already has costs no history walk: a big
+// repository with many branches would pay a merge-base per branch on every
+// command.
+func TestPushedBranchSkipsTheWalk(t *testing.T) {
+	r := setup(t)
+	calls := filepath.Join(t.TempDir(), "calls")
+	wrapper := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\necho \"$1\" >> '" + calls + "'\nexec git \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	q := state.NewQueue()
+	snap, err := Sync(bg, Repo{Runner: &git.Runner{Executable: wrapper}, Dir: r.Dir, ID: testID}, &q, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if main, _ := snap.Lane("main"); len(main.Commits) != 0 {
+		t.Fatalf("main is pushed, yet its lane holds %+v", main.Commits)
+	}
+	got, _ := os.ReadFile(calls)
+	for _, sub := range strings.Fields(string(got)) {
+		if sub == "merge-base" || sub == "log" {
+			t.Errorf("a pushed branch ran git %s; ran: %s", sub, strings.Join(strings.Fields(string(got)), " "))
+		}
 	}
 }

@@ -204,6 +204,13 @@ func Sync(ctx context.Context, r Repo, q *state.Queue, now time.Time) (Snapshot,
 					refs = append(refs, id)
 				}
 			}
+			if slices.Contains(refs, b.Tip) {
+				// The remote has the tip, so nothing is outgoing; skip the
+				// walks, which cost seconds across many branches of a big
+				// repository.
+				snap.Lanes = append(snap.Lanes, lane)
+				continue
+			}
 			if len(refs) > 0 {
 				slices.Sort(refs)
 				bases, err := git.MergeBases(ctx, r.Runner, r.Dir, b.Tip, refs...)
