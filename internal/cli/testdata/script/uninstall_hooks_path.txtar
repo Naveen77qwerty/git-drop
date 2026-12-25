@@ -1,0 +1,60 @@
+# setup records where it wrote the pre-push hook. When core.hooksPath changes
+# afterwards (Husky sets .husky), the hook stays where it was: once the
+# setting goes, Git runs it again, and with gitdrop removed it fails every
+# push. uninstall looks there too, by the same rules as in the current hooks
+# folder.
+
+exec git init -q repo
+cd repo
+exec gitdrop setup
+stdout '^Pre-push hook: .*/repo/.git/hooks/pre-push$'
+exec git config core.hooksPath .husky
+exec gitdrop uninstall
+stdout '^Removed pre-push hook .*/repo/.git/hooks/pre-push$'
+! exists .git/hooks/pre-push
+
+# A hook of yours at the recorded path is left alone.
+exec git config --unset core.hooksPath
+exec gitdrop setup
+cp $WORK/own-hook .git/hooks/pre-push
+exec git config core.hooksPath .husky
+exec gitdrop uninstall
+stdout '^Left pre-push hook .*/repo/.git/hooks/pre-push alone: gitdrop did not write it$'
+! stdout 'Removed'
+cmp .git/hooks/pre-push $WORK/own-hook
+
+# An edited hook there is left, as in the current hooks folder, and the
+# --force-hooks the message names still finds it after the first uninstall
+# forgot the recorded path: Git's default hooks folder is always looked at.
+exec git config --unset core.hooksPath
+rm .git/hooks/pre-push
+exec gitdrop setup
+exec sh -c 'echo "# my tweak" >> .git/hooks/pre-push'
+exec git config core.hooksPath .husky
+exec gitdrop uninstall
+stdout '^Left pre-push hook .*/repo/.git/hooks/pre-push alone: it was changed since gitdrop wrote it \(--force-hooks removes it\)$'
+exists .git/hooks/pre-push
+exec gitdrop uninstall --force-hooks
+stdout '^Removed pre-push hook .*/repo/.git/hooks/pre-push$'
+! exists .git/hooks/pre-push
+
+# The path a repository recorded before it moved is not its own any more.
+# Here another repository took its old place, and that one's hook stays.
+cd $WORK
+exec git init -q old
+cd old
+exec gitdrop setup
+cd $WORK
+mv old moved
+exec git init -q old
+cd old
+exec gitdrop setup
+cd $WORK/moved
+exec gitdrop uninstall
+stdout '^Removed pre-push hook .*/moved/.git/hooks/pre-push$'
+! stdout '/old/'
+exists $WORK/old/.git/hooks/pre-push
+
+-- own-hook --
+#!/bin/sh
+./scripts/lint.sh

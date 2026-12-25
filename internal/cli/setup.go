@@ -336,21 +336,49 @@ config and the repositories' state are kept.`,
 					return errors.New("nothing removed")
 				}
 			}
-			path := filepath.Join(s.repo.HooksPath, "pre-push")
-			hs, _, err := inspectHook(path)
-			if err != nil {
-				return StateError("cannot read the pre-push hook", err)
-			}
-			switch {
-			case hs == hookOurs || (hs == hookEdited && forceHooks):
-				if err := os.Remove(path); err != nil {
-					return StateError("cannot remove the pre-push hook", err)
+			hooks := []string{filepath.Join(s.repo.HooksPath, "pre-push")}
+			// Also where setup wrote the hook, if core.hooksPath has
+			// changed since (Husky sets .husky): Git runs that hook again
+			// once the setting goes. Only inside this repository: after a
+			// move the recorded path is the old place, where another
+			// repository may be now.
+			err = s.locked(func(st *state.Store) error {
+				reg, err := st.LoadRegistry()
+				if err != nil {
+					return err
 				}
-				fmt.Fprintf(w, "Removed pre-push hook %s\n", path)
-			case hs == hookEdited:
-				fmt.Fprintf(w, "Left pre-push hook %s alone: it was changed since gitdrop wrote it (--force-hooks removes it)\n", path)
-			case hs == hookForeign:
-				fmt.Fprintf(w, "Left pre-push hook %s alone: gitdrop did not write it\n", path)
+				if i := reg.Find(s.id); i >= 0 {
+					r := reg.Repositories[i]
+					if p := r.HookPath; p != "" && p != hooks[0] && (within(r.Root, p) || within(s.repo.CommonDir, p)) {
+						hooks = append(hooks, p)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			// And Git's default hooks folder, where such a hook stays even
+			// after an uninstall that left it there forgot the recorded path.
+			if p := filepath.Join(s.repo.CommonDir, "hooks", "pre-push"); p != hooks[0] && (len(hooks) < 2 || p != hooks[1]) {
+				hooks = append(hooks, p)
+			}
+			for _, path := range hooks {
+				hs, _, err := inspectHook(path)
+				if err != nil {
+					return StateError("cannot read the pre-push hook", err)
+				}
+				switch {
+				case hs == hookOurs || (hs == hookEdited && forceHooks):
+					if err := os.Remove(path); err != nil {
+						return StateError("cannot remove the pre-push hook", err)
+					}
+					fmt.Fprintf(w, "Removed pre-push hook %s\n", path)
+				case hs == hookEdited:
+					fmt.Fprintf(w, "Left pre-push hook %s alone: it was changed since gitdrop wrote it (--force-hooks removes it)\n", path)
+				case hs == hookForeign:
+					fmt.Fprintf(w, "Left pre-push hook %s alone: gitdrop did not write it\n", path)
+				}
 			}
 			err = s.locked(func(st *state.Store) error {
 				reg, err := st.LoadRegistry()
@@ -397,6 +425,12 @@ config and the repositories' state are kept.`,
 	cmd.Flags().BoolVar(&yes, "yes", false, "with --purge: do not ask for confirmation")
 	cmd.Flags().BoolVar(&forceHooks, "force-hooks", false, "remove gitdrop's pre-push hook even if it was edited")
 	return cmd
+}
+
+// within reports whether path is inside dir.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func limitSource(s *session) string {
