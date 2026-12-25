@@ -158,11 +158,11 @@ func TestCanceledReservationFreesCapacity(t *testing.T) {
 	}
 }
 
-func TestRecoveryRequiredAndReservedConsumeCapacity(t *testing.T) {
-	items := fill(18, now)
-	items = append(items, item("r", now, StatusReserved), item("r", now, StatusRecoveryRequired))
+func TestReservedEntriesConsumeCapacity(t *testing.T) {
+	items := fill(19, now)
+	items = append(items, item("r", now, StatusReserved))
 	if a := mustAllocate(t, req(), items, policy); a.Reason != ReasonOverflow {
-		t.Errorf("reserved and recovery_required entries must count: %+v", a)
+		t.Errorf("a reserved entry must count: %+v", a)
 	}
 }
 

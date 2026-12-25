@@ -21,7 +21,6 @@ func TestDailyUsageCountsOnlyCapacityConsumingEntries(t *testing.T) {
 	items := []LedgerItem{
 		item("r", at, StatusReserved),
 		item("r", at, StatusCommitted),
-		item("r", at, StatusRecoveryRequired),
 		item("r", at, StatusCanceled), // freed
 		forced,                        // over the cap by design
 		item("other", at, StatusCommitted),
@@ -29,7 +28,7 @@ func TestDailyUsageCountsOnlyCapacityConsumingEntries(t *testing.T) {
 		{RepositoryID: "r", Status: StatusCommitted},    // no time: ignored
 	}
 	got := DailyUsage(items, "r", day, 10)
-	if got.Count != 3 || got.Limit != 10 || got.Remaining != 7 || !got.Date.Equal(day) {
+	if got.Count != 2 || got.Limit != 10 || got.Remaining != 8 || !got.Date.Equal(day) {
 		t.Errorf("usage = %+v", got)
 	}
 }

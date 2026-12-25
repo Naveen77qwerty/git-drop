@@ -129,7 +129,7 @@ conflict, resolve it and finish with gitdrop commit (or gitdrop merge
 				revs = append(revs, "@{upstream}") // a bare git merge merges the upstream
 			}
 			when := later(s.now, s.floorAfter(revs...))
-			return runRecorded(s, state.KindMerge, "gitdrop merge", 0, git.DateEnv(when), append([]string{"merge"}, args...)...)
+			return runRecorded(s, state.KindMerge, "gitdrop merge", git.DateEnv(when), append([]string{"merge"}, args...)...)
 		})
 }
 
@@ -205,7 +205,7 @@ so the branch stays in order.`,
 			}
 			when := later(s.now, s.floorAfter("HEAD"))
 			env := []string{"GIT_COMMITTER_DATE=" + git.FormatDate(when)}
-			return runRecorded(s, state.KindCherryPick, "gitdrop cherry-pick", 0, env, append([]string{"cherry-pick"}, args...)...)
+			return runRecorded(s, state.KindCherryPick, "gitdrop cherry-pick", env, append([]string{"cherry-pick"}, args...)...)
 		})
 }
 
@@ -221,7 +221,7 @@ Finishing a stopped revert with --continue also takes a slot.`,
 			}
 			if hasAny(args, "--no-commit", "-n") {
 				// Only the index changes; the commit made afterwards takes the slot.
-				return runRecorded(s, state.KindRevert, "gitdrop revert", 0, nil, append([]string{"revert"}, args...)...)
+				return runRecorded(s, state.KindRevert, "gitdrop revert", nil, append([]string{"revert"}, args...)...)
 			}
 			if hasAny(args, "--continue") {
 				return revertOne(s, append([]string{"revert"}, args...))
@@ -315,7 +315,7 @@ pull rebases, replayed commits keep their author dates; the queue follows them.`
 				return plain(s, append([]string{"pull"}, args...)...)
 			}
 			when := later(s.now, s.floorAfter("HEAD"))
-			return runRecorded(s, state.KindMerge, "gitdrop pull", 0, git.DateEnv(when), append([]string{"pull"}, args...)...)
+			return runRecorded(s, state.KindMerge, "gitdrop pull", git.DateEnv(when), append([]string{"pull"}, args...)...)
 		})
 }
 

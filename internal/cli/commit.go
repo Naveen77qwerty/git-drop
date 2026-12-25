@@ -188,7 +188,6 @@ type scheduled struct {
 	reason   string // overrides the allocation reason in the queue
 	exclude  []state.Key
 	replaces bool // the new commit replaces HEAD (amend)
-	pr       int
 	// build returns the Git arguments and extra environment for a slot.
 	build func(slot time.Time) (args, env []string)
 }
@@ -229,7 +228,7 @@ func scheduledCommit(s *session, sc scheduled) error {
 			e := q.Append(state.Entry{
 				Kind: sc.kind, State: state.EntryReserved, Branch: s.repo.Branch,
 				Key:         state.Key{Email: strings.ToLower(email), AuthorUnix: a.ScheduledAt.Unix()},
-				ScheduledAt: a.ScheduledAt, Reason: reason, Forced: sc.forced, PR: sc.pr,
+				ScheduledAt: a.ScheduledAt, Reason: reason, Forced: sc.forced,
 				PID: os.Getpid(), CreatedAt: s.now, UpdatedAt: s.now,
 			})
 			seq = e.Seq
@@ -493,12 +492,12 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 // commit is dated no earlier than either side, so the branch stays in order.
 func concludeMerge(s *session, p gitargs.Commit) error {
 	when := later(s.now, s.floorAfter("HEAD", "MERGE_HEAD"))
-	return runRecorded(s, state.KindMerge, "merge concluded with gitdrop commit", 0, git.DateEnv(when), append([]string{"commit"}, p.GitArgs...)...)
+	return runRecorded(s, state.KindMerge, "merge concluded with gitdrop commit", git.DateEnv(when), append([]string{"commit"}, p.GitArgs...)...)
 }
 
 // runRecorded runs a commit-creating Git command and labels the commits it
 // adds to the queue. It returns Git's exit status.
-func runRecorded(s *session, kind state.EntryKind, reason string, pr int, env []string, args ...string) error {
+func runRecorded(s *session, kind state.EntryKind, reason string, env []string, args ...string) error {
 	// Sync first, so commits made earlier with plain Git are adopted (and
 	// keep their own labels) before the run.
 	var since int64
@@ -520,7 +519,7 @@ func runRecorded(s *session, kind state.EntryKind, reason string, pr int, env []
 				return err
 			}
 		}
-		tagNew(q, since, kind, reason, pr)
+		tagNew(q, since, kind, reason, 0)
 		return nil
 	}); err != nil {
 		return err

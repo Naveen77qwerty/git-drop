@@ -22,7 +22,6 @@ func TestErrorKindsAreClassifiable(t *testing.T) {
 		{"unsupported", UnsupportedError("rebase in progress"), KindUnsupported},
 		{"git", GitError("git push failed", cause), KindGit},
 		{"safety", SafetyError("commit is scheduled for the future"), KindSafety},
-		{"recovery", RecoveryError("interrupted commit"), KindRecovery},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +71,7 @@ func TestWithHint(t *testing.T) {
 func TestExitCodes(t *testing.T) {
 	want := map[ErrorKind]int{
 		KindUsage: 2, KindState: 1, KindUnsupported: 1, KindGit: 1,
-		KindSafety: 1, KindRecovery: 1, KindOther: 1,
+		KindSafety: 1, KindOther: 1,
 	}
 	for kind, code := range want {
 		if got := kind.ExitCode(); got != code {

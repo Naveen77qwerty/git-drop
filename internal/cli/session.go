@@ -120,7 +120,7 @@ func (s *session) register() error {
 		switch {
 		case i < 0:
 			reg.Repositories = append(reg.Repositories, state.Repository{
-				ID: id, Root: s.repo.Root, RegisteredAt: s.now, ToolVersion: s.opts.Version,
+				ID: id, Root: s.repo.Root, RegisteredAt: s.now,
 			})
 		case reg.Repositories[i].Root != s.repo.Root:
 			reg.Repositories[i].Root = s.repo.Root // the directory moved

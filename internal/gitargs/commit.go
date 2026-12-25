@@ -57,11 +57,9 @@ type Commit struct {
 
 	Amend       bool // --amend
 	Fixup       bool // --fixup or --squash: a commit meant to be folded in later
-	Reuse       bool // -C/-c: reuse another commit's message and author
 	ResetAuthor bool // --reset-author
 	DryRun      bool // --dry-run (and the status-format options that imply it)
 	Help        bool // -h/--help
-	Message     bool // a message source was given (-m, -F, -C, -c, --fixup, --squash)
 	All         bool // -a/--all: commit every tracked change
 	AllowEmpty  bool // --allow-empty
 	// Selects is set when the command line picks what to commit itself
@@ -163,11 +161,7 @@ func (c *Commit) noteLong(opt string, negated bool) {
 	case "amend":
 		c.Amend = !negated
 	case "fixup", "squash":
-		c.Fixup, c.Message = !negated, c.Message || !negated
-	case "reuse-message", "reedit-message":
-		c.Reuse, c.Message = !negated, c.Message || !negated
-	case "message", "file":
-		c.Message = c.Message || !negated
+		c.Fixup = !negated
 	case "reset-author":
 		c.ResetAuthor = !negated
 	case "all":
@@ -194,10 +188,6 @@ func (c *Commit) shortCluster(args []string, i int) (int, error) {
 			return i, nil // unknown: let Git report it
 		}
 		switch a[j] {
-		case 'C', 'c':
-			c.Reuse, c.Message = true, true
-		case 'm', 'F':
-			c.Message = true
 		case 'h':
 			c.Help = true
 		case 'a':

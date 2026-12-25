@@ -26,8 +26,6 @@ const (
 	KindGit
 	// KindSafety is a refusal made to protect history or prevent an early push.
 	KindSafety
-	// KindRecovery means an interrupted operation needs attention first.
-	KindRecovery
 )
 
 var kindNames = map[ErrorKind]string{
@@ -37,7 +35,6 @@ var kindNames = map[ErrorKind]string{
 	KindUnsupported: "unsupported",
 	KindGit:         "git",
 	KindSafety:      "safety",
-	KindRecovery:    "recovery",
 }
 
 func (k ErrorKind) String() string { return kindNames[k] }
@@ -92,9 +89,6 @@ func GitError(msg string, cause error) error {
 
 // SafetyError reports a refusal made to protect history or block an early push.
 func SafetyError(msg string) error { return &Error{Kind: KindSafety, Msg: msg} }
-
-// RecoveryError reports an interrupted operation that must be recovered first.
-func RecoveryError(msg string) error { return &Error{Kind: KindRecovery, Msg: msg} }
 
 // WithHint attaches a suggested next step to err, keeping its kind and message.
 func WithHint(err error, hint string) error {

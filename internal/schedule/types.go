@@ -22,17 +22,16 @@ const (
 type Status string
 
 const (
-	StatusReserved         Status = "reserved"
-	StatusCommitted        Status = "committed"
-	StatusRecoveryRequired Status = "recovery_required"
-	StatusCanceled         Status = "canceled"
+	StatusReserved  Status = "reserved"
+	StatusCommitted Status = "committed"
+	StatusCanceled  Status = "canceled"
 )
 
 // consumesCapacity reports whether an entry in this status occupies a slot.
-// Reserved, committed and recovery-required entries do; canceled ones do not.
+// Reserved and committed entries do; canceled ones do not.
 func (s Status) consumesCapacity() bool {
 	switch s {
-	case StatusReserved, StatusCommitted, StatusRecoveryRequired:
+	case StatusReserved, StatusCommitted:
 		return true
 	}
 	return false

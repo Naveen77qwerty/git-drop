@@ -30,7 +30,6 @@ type Repository struct {
 	Root         string    `json:"root"` // last known working tree root
 	RegisteredAt time.Time `json:"registered_at"`
 	HookPath     string    `json:"hook_path,omitempty"` // managed pre-push hook, if installed
-	ToolVersion  string    `json:"tool_version,omitempty"`
 }
 
 // Registry is the document of registered repositories.
