@@ -1,0 +1,69 @@
+# Two prompts, in two worktrees, offer the same free slot; neither holds it
+# while it waits. The second to take it with Enter must not get it too (the
+# second is a commit's fingerprint): it is told and offered a free slot.
+# (TEST_TTY=1 makes gitdrop prompt here, reading answers from stdin. The
+# pipe's left side waits for the first prompt, commits in the other
+# worktree, answering its prompt with Enter, then answers the first.)
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec gitdrop limit 1
+edit a.txt one
+exec gitdrop commit -qam one
+exec git worktree add -q -b side ../wt HEAD~1
+chmod 0755 $WORK/race
+
+# The day of the slot fills up: the re-offered time is on the next day.
+env TEST_TTY=1
+edit a.txt two
+exec git add a.txt
+exec $WORK/race a1 b1 wt
+grep 'Schedule for 2026-12-23 00:00 UTC\?' $WORK/b1.err
+grep '#[0-9]+ queued for 2026-12-23 00:00 UTC' $WORK/b1.err
+grep 'Schedule for 2026-12-23 00:00 UTC\?' $WORK/a1.err
+grep 'Schedule for 2026-12-24 00:00 UTC\?' $WORK/a1.err
+grep '#[0-9]+ queued for 2026-12-24 00:00 UTC' $WORK/a1.err
+
+# The day still has room: the slot's second is taken, so another is offered.
+env TEST_TTY=
+cd $WORK
+exec git init -q repo2
+cd repo2
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec gitdrop limit 2
+edit a.txt one
+exec gitdrop commit -qam one
+edit a.txt two
+exec gitdrop commit -qam two
+exec git worktree add -q -b side ../wt2 HEAD~2
+env TEST_TTY=1
+edit a.txt three
+exec git add a.txt
+exec $WORK/race a2 b2 wt2
+grep 'Schedule for 2026-12-23 00:00 UTC\?' $WORK/b2.err
+grep '#[0-9]+ queued for 2026-12-23 00:00 UTC' $WORK/b2.err
+grep 'Schedule for 2026-12-23 00:00 UTC\?' $WORK/a2.err
+grep 'taken' $WORK/a2.err
+! grep 'queued for 2026-12-23 00:00 UTC' $WORK/a2.err
+grep '#[0-9]+ queued for 2026-12-23 [0-9:]+ UTC' $WORK/a2.err
+
+# No two commits share an author second.
+exec sh -c 'git log --all --format=%at | sort | uniq -d'
+! stdout .
+
+-- race --
+#!/bin/sh
+# race A B WT: commit here with the prompt's stderr in $WORK/A.err; once
+# it asks, commit in $WORK/WT (stderr in $WORK/B.err), then answer here.
+a="$WORK/$1.err" b="$WORK/$2.err"
+{
+	i=0
+	until grep -q 'Schedule for' "$a" 2>/dev/null || [ $i -ge 400 ]; do sleep 0.05; i=$((i+1)); done
+	(cd "$WORK/$3" && echo "$2" >> side.txt && git add side.txt && echo | gitdrop commit -qm "side $2" 2> "$b")
+	echo; echo
+} | gitdrop commit -qm "main $1" 2> "$a"

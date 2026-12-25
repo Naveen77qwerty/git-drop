@@ -1,0 +1,47 @@
+# --fixup=amend:<commit> and --fixup=reword:<commit> make an "amend!" commit,
+# as Git does. Like any fixup it takes no slot and does not count; reword
+# opens the editor for the new message, and needs nothing staged.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec gitdrop limit 1
+edit a.txt one
+exec gitdrop commit -qam one
+
+# reword: nothing staged, the editor opens, the subject stays "amend! one".
+chmod 0755 $WORK/note-editor
+env GIT_EDITOR=$WORK/note-editor
+exec gitdrop commit -q --fixup=reword:HEAD
+stderr 'fixup: does not count'
+exists $WORK/editor-ran
+exec git log -1 --format='%s|%ad' --date=iso-strict
+stdout '^amend! one\|2026-12-22T10:00:01Z$'
+env GIT_EDITOR=true
+
+# amend: the staged change goes in, with Git's "amend!" subject.
+edit a.txt two
+exec git add a.txt
+exec gitdrop commit -q --fixup=amend:HEAD~1
+stderr 'fixup: does not count'
+exec git log -1 --format='%s|%ad' --date=iso-strict
+stdout '^amend! one\|2026-12-22T10:00:02Z$'
+
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 1 of 1 counted, 0 left'
+stdout '#2 .* fixup +amend! one'
+stdout '#3 .* fixup +amend! one'
+! stdout 'Reserved'
+
+# A plain fixup with nothing staged is Git's to refuse; no slot is held.
+! exec gitdrop commit -q --fixup=HEAD
+stdout 'nothing to commit'
+! stderr 'queued for'
+exec gitdrop queue
+! stdout 'Reserved'
+
+-- note-editor --
+#!/bin/sh
+: > "$WORK/editor-ran"

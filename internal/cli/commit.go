@@ -141,9 +141,9 @@ func runCommit(cmd *cobra.Command, opts Options, args []string, force bool) erro
 // nothingToCommit reports whether a plain new commit has nothing to record:
 // nothing staged, and with -a no tracked change either. When the command line
 // picks the changes itself (pathspecs, -p, ...) only Git can tell, so it is
-// left to Git.
+// left to Git. So is a fixup: --fixup=reword: commits only a new message.
 func nothingToCommit(s *session, p gitargs.Commit) bool {
-	if p.Amend || p.AllowEmpty || p.Selects {
+	if p.Amend || p.AllowEmpty || p.Selects || p.Fixup {
 		return false
 	}
 	// git diff --quiet exits 1 when there are changes; any other failure
@@ -213,8 +213,21 @@ func scheduledCommit(s *session, sc scheduled) error {
 				return err
 			}
 			a, err := schedule.Allocate(sc.req, items, s.policy())
+			if err == nil && sc.req.At != nil && taken(items, s.id, a.ScheduledAt) {
+				err = fmt.Errorf("%w: %s", errTimeTaken, s.fmtTime(a.ScheduledAt))
+			}
 			if err != nil {
 				allocErr = err
+				if prompted {
+					// Offer a free slot again, not the refused one: a
+					// proposal accepted at another prompt meanwhile is
+					// taken now.
+					def := sc.req
+					def.Date, def.At = nil, nil
+					if d, err := schedule.Allocate(def, items, s.policy()); err == nil {
+						alloc = d
+					}
+				}
 				return errPrompt
 			}
 			alloc = a
@@ -276,12 +289,17 @@ func scheduledCommit(s *session, sc scheduled) error {
 			newHead := s.head()
 			e := &q.Entries[i]
 			// HEAD moved: Git wrote the commit, even if it then exited
-			// nonzero (Ctrl-C, or a closed pipe while it printed).
+			// nonzero (Ctrl-C, or a closed pipe while it printed). Unless
+			// the new HEAD lacks the reserved author time: another command,
+			// gitdrop or plain Git, committed while Git ran here (with its
+			// editor open, say).
+			var c git.Commit
 			if runErr == nil && newHead != "" && newHead != oldHead {
-				c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead)
-				if err != nil {
+				if c, err = git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead); err != nil {
 					return err
 				}
+			}
+			if c.ID != "" && c.AuthorDate.Unix() == alloc.ScheduledAt.Unix() {
 				e.State, e.PID, e.CommitID, e.Key = state.EntryQueued, 0, c.ID, queue.KeyOf(c)
 				e.ScheduledAt, e.UpdatedAt = c.Latest().UTC(), s.now
 				// A fixup takes no slot. One whose subject was edited
@@ -324,6 +342,25 @@ func supersede(q *state.Queue, commit string, now time.Time) {
 	}
 }
 
+// errTimeTaken refuses an exact time another commit already has: the
+// second is how a commit is found again, so no two may share it.
+var errTimeTaken = errors.New("requested time is taken by another commit")
+
+// taken reports whether a commit or reservation of the repository holds the
+// second of at.
+func taken(items []schedule.LedgerItem, id string, at time.Time) bool {
+	for _, it := range items {
+		if it.RepositoryID != id || it.ScheduledAt.Unix() != at.Unix() {
+			continue
+		}
+		switch it.Status {
+		case schedule.StatusReserved, schedule.StatusCommitted:
+			return true
+		}
+	}
+	return false
+}
+
 func findSeq(q state.Queue, seq int64) int {
 	for i, e := range q.Entries {
 		if e.Seq == seq {
@@ -363,7 +400,7 @@ func scheduleError(err error) error {
 	case errors.As(err, &full):
 		return WithHint(SafetyError(err.Error()), "pick another date, or use `gitdrop force` to go over the limit")
 	case errors.Is(err, schedule.ErrPast), errors.Is(err, schedule.ErrBeforeParent), errors.Is(err, schedule.ErrNoSlot),
-		errors.Is(err, schedule.ErrNoSuchTime):
+		errors.Is(err, schedule.ErrNoSuchTime), errors.Is(err, errTimeTaken):
 		return UnsupportedError(err.Error())
 	default:
 		return StateError("cannot schedule the commit", err)
@@ -392,7 +429,7 @@ func (s *session) askDate(req *schedule.CommitRequest, proposed schedule.Allocat
 		}
 		answer := strings.TrimSpace(line)
 		switch strings.ToLower(answer) {
-		case "":
+		case "", "y", "yes":
 			// The proposed slot as a date and wall-clock time in the zone.
 			local := proposed.ScheduledAt.In(s.zone)
 			y, m, dd := local.Date()
@@ -455,11 +492,17 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 			return err
 		}
 		newHead := s.head()
-		if newHead != old.ID { // amended, whatever Git's exit status
-			c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead)
-			if err != nil {
+		// Amended, whatever Git's exit status, if the new HEAD keeps the
+		// old commit's author time, as the amend does; a commit made
+		// meanwhile by another command has its own (see scheduledCommit).
+		var c git.Commit
+		if newHead != "" && newHead != old.ID {
+			if c, err = git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, newHead); err != nil {
 				return err
 			}
+		}
+		ours := c.ID != "" && c.AuthorDate.Unix() == old.AuthorDate.Unix()
+		if ours {
 			for i := range q.Entries {
 				if e := &q.Entries[i]; e.State == state.EntryQueued && e.CommitID == old.ID {
 					e.CommitID, e.Key, e.ScheduledAt, e.UpdatedAt = c.ID, queue.KeyOf(c), c.Latest().UTC(), s.now
@@ -473,7 +516,7 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 			return GitError("cannot read the repository's commits", err)
 		}
 		for i := range q.Entries {
-			if e := q.Entries[i]; e.State == state.EntryQueued && e.CommitID == newHead && newHead != old.ID {
+			if e := q.Entries[i]; e.State == state.EntryQueued && e.CommitID == newHead && ours {
 				amended = &e
 			}
 		}
@@ -491,6 +534,10 @@ func amendInPlace(s *session, p gitargs.Commit) error {
 // concludeMerge finishes an in-progress merge. Merge commits never count; the
 // commit is dated no earlier than either side, so the branch stays in order.
 func concludeMerge(s *session, p gitargs.Commit) error {
+	if p.Date != nil || p.At != nil {
+		return WithHint(UnsupportedError("--date and --at do not apply when concluding a merge: a merge commit never counts, and it is dated after both sides"),
+			"conclude it without them: `gitdrop commit` (or `gitdrop commit --no-edit` to keep Git's message)")
+	}
 	when := later(s.now, s.floorAfter("HEAD", "MERGE_HEAD"))
 	return runRecorded(s, state.KindMerge, "merge concluded with gitdrop commit", git.DateEnv(when), append([]string{"commit"}, p.GitArgs...)...)
 }

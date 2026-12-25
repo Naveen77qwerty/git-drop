@@ -1,0 +1,16 @@
+# An exact time is refused when another commit has it (commit_at_taken), but
+# a commit amended to the time it already has is not "another commit".
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+edit b.txt 1
+exec git add b.txt
+exec gitdrop commit -q --date 2026-12-23 --at 10:00 -m 'b'
+stderr '#1 queued for 2026-12-23 10:00 UTC'
+exec gitdrop commit --amend --no-edit --date 2026-12-23 --at 10:00
+! stderr 'taken'
+exec gitdrop queue
+stdout '#1 .* 2026-12-23 10:00 UTC +waiting +commit +b$'

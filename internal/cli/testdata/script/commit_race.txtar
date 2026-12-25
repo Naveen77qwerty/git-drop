@@ -1,0 +1,92 @@
+# Git can fail after another command moved HEAD. While one gitdrop commit
+# waits in the editor, a second one, in another terminal, commits. The first
+# editor then leaves the message empty: Git aborts, but HEAD has moved, to
+# the second command's commit. That commit is not the first command's: its
+# reservation is released, and the queue holds the commit once.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+
+edit a.txt one
+exec git add a.txt
+chmod 0755 $WORK/racing-editor
+env GIT_EDITOR=$WORK/racing-editor OTHER=two
+! exec gitdrop commit -q
+stderr '#2 queued for 2026-12-22 10:00:01 UTC'
+stderr 'empty commit message'
+! stderr '#1 queued'
+env GIT_EDITOR=true
+exec git log --format=%s
+cmp stdout $WORK/log
+
+# The second command's entry is the only one that holds its commit; the
+# first command's reservation is canceled.
+exec sh -c 'grep -c "\"commit_id\": \"$(git rev-parse HEAD)\"" "$GITDROP_STATE"/repos/*/queue.json'
+stdout '^1$'
+exec sh -c 'grep -A2 "\"seq\": 1," "$GITDROP_STATE"/repos/*/queue.json'
+stdout '"state": "canceled"'
+exec gitdrop queue
+stdout '#2 +[0-9a-f]{7}  2026-12-22 10:00:01 UTC waiting +commit +two'
+! stdout 'Reserved'
+
+# An amend that keeps the date can be overtaken the same way. The commit it
+# was to replace keeps its entry, and the new commit is the other command's.
+env GIT_EDITOR=$WORK/racing-editor OTHER=three
+! exec gitdrop commit -q --amend
+stderr '#3 queued for 2026-12-22 10:00:02 UTC'
+stderr 'empty commit message'
+! stderr 'amended'
+env GIT_EDITOR=true
+exec sh -c 'grep -c "\"commit_id\": \"$(git rev-parse HEAD)\"" "$GITDROP_STATE"/repos/*/queue.json'
+stdout '^1$'
+exec gitdrop queue
+stdout '#2 +[0-9a-f]{7}  2026-12-22 10:00:01 UTC waiting +commit +two'
+stdout '#3 +[0-9a-f]{7}  2026-12-22 10:00:02 UTC waiting +commit +three'
+
+# A commit made with plain Git meanwhile is not the waiting command's
+# either, though no queue entry holds it yet: it lacks the author time
+# reserved for the waiting command. While an amend, then gitdrop force,
+# waits in the editor, another terminal runs git commit; the editor is then
+# left empty. The amended commit keeps its entry, the forced reservation is
+# released, and each plain commit counts.
+chmod 0755 $WORK/racing-git
+env GIT_EDITOR=$WORK/racing-git OTHER=quick WHEN=2026-12-22T10:00:30Z
+! exec gitdrop commit -q --amend --allow-empty
+stderr 'empty commit message'
+! stderr 'amended'
+exec gitdrop queue
+stdout '#3 +[0-9a-f]{7}  2026-12-22 10:00:02 UTC waiting +commit +three'
+stdout 'Today 2026-12-22 \(UTC\): 3 of 20 counted, 17 left'
+
+env OTHER=quicker WHEN=2026-12-22T10:00:40Z
+! exec gitdrop force -q --allow-empty
+stderr 'empty commit message'
+! stderr 'queued for'
+env GIT_EDITOR=true
+exec git log -2 --format=%s
+cmp stdout $WORK/log-plain
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 4 of 20 counted, 16 left'
+! stdout 'Reserved'
+
+-- racing-git --
+#!/bin/sh
+# Another terminal commits with plain Git, at its own time, while this
+# editor is open; then this one leaves the message empty.
+GIT_AUTHOR_DATE=$WHEN GIT_COMMITTER_DATE=$WHEN git commit -q --allow-empty -m "$OTHER" || exit 1
+: > "$1"
+-- log-plain --
+quicker
+quick
+-- racing-editor --
+#!/bin/sh
+# Another terminal commits while this editor is open, then this one leaves
+# the message empty.
+GIT_EDITOR=true gitdrop commit -q --allow-empty -m "$OTHER" || exit 1
+: > "$1"
+-- log --
+two
+base

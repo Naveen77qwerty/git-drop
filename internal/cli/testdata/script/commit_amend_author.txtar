@@ -1,0 +1,40 @@
+# commit --amend --author gives the commit another author. Its queue entry
+# follows the amended commit, and no slot is left reserved. A commit whose
+# author is no longer you stops counting: that is the counting rule.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+edit a.txt one
+exec gitdrop commit -qam one
+edit a.txt two
+exec gitdrop commit -qam two
+exec gitdrop queue
+stdout 'Today 2026-12-22 \(UTC\): 2 of 20 counted, 18 left'
+
+# Keeping the date.
+exec gitdrop commit -q --amend --no-edit '--author=Other <other@example.com>'
+stderr '#2 amended'
+exec git log -1 --format='%ae|%ad' --date=iso-strict
+stdout '^other@example.com\|2026-12-22T10:00:01Z$'
+exec sh -c 'grep -c "\"commit_id\": \"$(git rev-parse HEAD)\"" "$GITDROP_STATE"/repos/*/queue.json'
+stdout '^1$'
+exec gitdrop queue
+stdout '#2 +[0-9a-f]{7}  2026-12-22 10:00:01 UTC'
+stdout 'Today 2026-12-22 \(UTC\): 1 of 20 counted, 19 left'
+! stdout 'Reserved'
+
+# Moving it with --date.
+exec gitdrop commit -q --amend --no-edit --date 2026-12-23 '--author=Third <third@example.com>'
+stderr '#3 queued for 2026-12-23'
+exec git log -1 --format='%ae|%ad' --date=iso-strict
+stdout '^third@example.com\|2026-12-23T'
+exec sh -c 'grep -c "\"commit_id\": \"$(git rev-parse HEAD)\"" "$GITDROP_STATE"/repos/*/queue.json'
+stdout '^1$'
+exec gitdrop queue
+stdout '#3 +[0-9a-f]{7}  2026-12-23'
+! stdout '#2 '
+stdout 'Today 2026-12-22 \(UTC\): 1 of 20 counted, 19 left'
+! stdout 'Reserved'

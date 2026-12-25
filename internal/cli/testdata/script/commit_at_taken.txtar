@@ -1,0 +1,25 @@
+# An exact time another commit of the repository already has is refused:
+# the author second is how gitdrop finds a commit again, so no two may
+# share it. Two worktrees can ask for the same --date and --at.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git worktree add -q -b side ../wt
+edit a.txt one
+exec gitdrop commit -qam one --date 2026-12-23 --at 09:00
+stderr '#1 queued for 2026-12-23 09:00 UTC'
+
+cd ../wt
+edit b.txt side
+exec git add b.txt
+! exec gitdrop commit -qm side --date 2026-12-23 --at 09:00
+stderr 'requested time is taken by another commit: 2026-12-23 09:00 UTC'
+exec git log -1 --format=%s
+stdout '^base$'
+exec gitdrop commit -qm side --date 2026-12-23 --at 09:00:01
+stderr 'queued for 2026-12-23 09:00:01 UTC'
+exec gitdrop queue
+! stdout 'Reserved'
