@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -181,7 +182,11 @@ func newPRList(opts Options) *cobra.Command {
 				return err
 			}
 			var all state.PRs
-			if err := updatePRs(s, func(p *state.PRs) error { all = *p; return nil }); err != nil {
+			if err := s.locked(func(st *state.Store) error {
+				var err error
+				all, err = st.LoadPRs(s.id)
+				return err
+			}); err != nil {
 				return err
 			}
 			w := cmd.OutOrStdout()
@@ -320,16 +325,9 @@ func newPRDiff(opts Options) *cobra.Command {
 			if pr.State == state.PRMerged {
 				rng = mergedRange(pr)
 			}
-			// The range goes before any "--" so it is not taken for a path.
-			paths := []string{}
-			for i, a := range args {
-				if a == "--" {
-					args, paths = args[:i], args[i:]
-					break
-				}
-			}
-			gitArgs := append(append(append([]string{"diff"}, args...), rng...), paths...)
-			code, err := s.rawRun(nil, gitArgs...)
+			// The range goes first, as in git diff base...head <args>, so a
+			// path after it needs no "--" and is never read as a revision.
+			code, err := s.rawRun(nil, append(append([]string{"diff"}, rng...), args...)...)
 			if err != nil {
 				return err
 			}
@@ -696,6 +694,11 @@ func prSquash(s *session, pr state.PR, baseTip, headTip, message string) (string
 	if !res.Clean {
 		return "", conflictError(pr, "pull request #"+strconv.Itoa(pr.Number), res.Conflicts)
 	}
+	// The base already has every change (say, a squash killed after it moved
+	// the base): there is nothing to squash, so no empty commit.
+	if t, err := s.opts.Git.Run(s.ctx, s.repo.Root, "rev-parse", "--verify", baseTip+"^{tree}"); err == nil && strings.TrimSpace(string(t.Stdout)) == res.Tree {
+		return baseTip, nil
+	}
 	if message == "" {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%s (#%d)\n", pr.Title, pr.Number)
@@ -735,16 +738,25 @@ func prSquash(s *session, pr state.PR, baseTip, headTip, message string) (string
 }
 
 func prRebase(s *session, pr state.PR, baseTip, headTip string) (string, error) {
-	commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, "--topo-order", "--reverse", headTip, "--not", baseTip)
+	// Like git rebase, skip commits whose change the base already has (say,
+	// from a rebase killed after it moved the base).
+	commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, "--topo-order", "--reverse", "--cherry-pick", "--right-only", baseTip+"..."+headTip)
 	if err != nil {
 		return "", GitError("cannot list the pull request's commits", err)
 	}
 	tip := baseTip
 	for _, c := range commits {
-		if len(c.Parents) != 1 {
+		if len(c.Parents) > 1 {
 			return "", UnsupportedError(fmt.Sprintf("pull request #%d contains a merge commit (%s); use --merge or --squash", pr.Number, short(c.ID)))
 		}
-		res, err := git.MergeTree(s.ctx, s.opts.Git, s.repo.Root, c.Parents[0], tip, c.ID)
+		// A root commit (an orphan branch) adds its whole tree.
+		parent := ""
+		if len(c.Parents) == 1 {
+			parent = c.Parents[0]
+		} else if parent, err = emptyBase(s); err != nil {
+			return "", GitError("cannot replay "+short(c.ID), err)
+		}
+		res, err := git.MergeTree(s.ctx, s.opts.Git, s.repo.Root, parent, tip, c.ID)
 		if err != nil {
 			return "", GitError("cannot replay "+short(c.ID), err)
 		}
@@ -767,6 +779,16 @@ func prRebase(s *session, pr state.PR, baseTip, headTip string) (string, error) 
 		}
 	}
 	return tip, nil
+}
+
+// emptyBase is a commit with an empty tree, the merge base for replaying a
+// root commit: before Git 2.45, merge-tree takes only a commit as the base.
+func emptyBase(s *session) (string, error) {
+	res, err := s.opts.Git.Run(s.ctx, s.repo.Root, "hash-object", "-w", "-t", "tree", os.DevNull)
+	if err != nil {
+		return "", err
+	}
+	return git.CommitTree(s.ctx, s.opts.Git, s.repo.Root, strings.TrimSpace(string(res.Stdout)), nil, "empty", nil)
 }
 
 // advanceBranch moves branch from old to new: a fast-forward in the working
@@ -818,6 +840,13 @@ func deletePRBranch(w io.Writer, s *session, pr state.PR) error {
 		if wt.Path != s.repo.Root {
 			fmt.Fprintf(w, "Kept branch %s: it is checked out in %s\n", pr.Head, wt.Path)
 			return nil
+		}
+		// Git cannot switch this working tree to a base checked out elsewhere.
+		for _, other := range wts {
+			if other.Branch == pr.Base {
+				fmt.Fprintf(w, "Kept branch %s: it is checked out here, and %s is checked out in %s\n", pr.Head, pr.Base, other.Path)
+				return nil
+			}
 		}
 		if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "switch", "--quiet", pr.Base); err != nil {
 			return GitError("cannot leave "+pr.Head+" to delete it", err)

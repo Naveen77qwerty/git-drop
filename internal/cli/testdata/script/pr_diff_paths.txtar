@@ -1,0 +1,24 @@
+# pr diff hands its arguments to git diff the way git diff base...head takes
+# them: options before or after the number, paths with or without "--".
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -qc feature
+edit f.txt 1
+edit g.txt 1
+exec git add f.txt g.txt
+exec gitdrop commit -qm 'add f and g'
+exec gitdrop pr create
+
+exec gitdrop pr diff 1 --name-only f.txt
+stdout '^f.txt$'
+! stdout 'g.txt'
+exec gitdrop pr diff 1 --stat -- g.txt
+stdout 'g.txt'
+! stdout 'f.txt'
+exec gitdrop pr diff --name-only 1 -w
+stdout '^f.txt$'
+stdout '^g.txt$'

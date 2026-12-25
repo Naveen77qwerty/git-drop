@@ -1,0 +1,35 @@
+# A pull request whose branch starts at its own root commit (git switch
+# --orphan) shares no history with its base. --rebase replays every commit,
+# the root included, as git rebase does; a merge refuses, as git merge does.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -q --orphan other
+edit o.txt 1
+exec git add o.txt
+exec gitdrop commit -qm 'orphan root'
+edit o.txt 2
+exec gitdrop commit -qam 'orphan second'
+exec gitdrop pr create --base main
+
+! exec gitdrop pr merge 1
+stderr 'refusing to merge unrelated histories'
+exec gitdrop pr merge 1 --rebase
+stdout '^Merged pull request #1 into main as [0-9a-f]{7} \(rebase\)$'
+exec git log --format='%s|%cd' --date=iso-strict main
+cmp stdout $WORK/log
+exec git show main:o.txt
+cmp stdout $WORK/o.txt
+exec git show main:a.txt
+stdout '^base$'
+
+-- log --
+orphan second|2026-12-22T10:00:01Z
+orphan root|2026-12-22T10:00:00Z
+base|2026-12-01T09:00:00Z
+-- o.txt --
+1
+2

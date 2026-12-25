@@ -1,0 +1,20 @@
+# Reading pull requests (pr list, view, diff) leaves prs.json untouched.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'add f'
+exec gitdrop pr create
+
+exec sh -c 'touch -t 200001010000 "$GITDROP_STATE"/repos/*/prs.json && touch -t 200101010000 "$WORK/ref"'
+exec gitdrop pr list
+exec gitdrop pr list --state all
+exec gitdrop pr view 1
+exec gitdrop pr diff 1
+exec sh -c 'find "$GITDROP_STATE"/repos -name prs.json -newer "$WORK/ref"'
+! stdout .

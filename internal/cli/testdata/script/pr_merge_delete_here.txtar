@@ -1,0 +1,23 @@
+# pr merge -d run in the working tree that has the pull request's branch,
+# while another working tree has the base: the merge happens and the branch
+# is kept, as when another working tree has the branch itself.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git worktree add -q -b feature ../wt
+cd ../wt
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'add f'
+exec gitdrop pr create
+
+exec gitdrop pr merge 1 -d
+stdout '^Merged pull request #1 into main'
+stdout '^Kept branch feature: it is checked out here, and main is checked out in .*repo$'
+exec git branch --show-current
+stdout '^feature$'
+exec gitdrop pr list --state merged
+stdout '^#1 +merged'

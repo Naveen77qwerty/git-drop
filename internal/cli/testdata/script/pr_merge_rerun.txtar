@@ -1,0 +1,55 @@
+# A pull request merge killed after it moved the base, but before it marked
+# the pull request merged, can simply be run again: it marks the pull request
+# merged without adding an empty or duplicate commit.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'add f'
+edit f.txt 2
+exec gitdrop commit -qam 'polish f'
+exec gitdrop pr create -t 'Add f'
+exec git switch -qc docs main
+edit d.txt 1
+exec git add d.txt
+exec gitdrop commit -qm 'add d'
+edit d.txt 2
+exec gitdrop commit -qam 'polish d'
+exec gitdrop pr create -t 'Add d'
+exec git switch -q main
+edit b.txt 1
+exec git add b.txt
+exec gitdrop commit -qm 'main moves on'
+
+# A squash killed after moving main: main has the squashed commit.
+exec sh -c 'export GIT_AUTHOR_DATE=2026-12-22T10:00:05Z GIT_COMMITTER_DATE=2026-12-22T10:00:05Z; git merge -q --ff-only $(git commit-tree -p main -m "Add f (#1)" $(git merge-tree --write-tree main feature))'
+exec gitdrop pr merge 1 --squash
+stdout '^Merged pull request #1 into main'
+exec git log --format=%s main
+cmp stdout $WORK/after-squash
+
+# A rebase killed the same way: main has copies of both commits.
+gitat 2026-12-22T10:00:06Z cherry-pick main..docs
+exec gitdrop pr merge 2 --rebase
+stdout '^Merged pull request #2 into main'
+exec git log --format=%s main
+cmp stdout $WORK/after-rebase
+exec gitdrop pr list --state merged
+stdout '^#1 +merged'
+stdout '^#2 +merged'
+
+-- after-squash --
+Add f (#1)
+main moves on
+base
+-- after-rebase --
+polish d
+add d
+Add f (#1)
+main moves on
+base
