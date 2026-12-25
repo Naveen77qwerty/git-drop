@@ -177,6 +177,11 @@ func runCompatSide(t *testing.T, c compatCase, g, remote, prefix string, clock i
 		"G=" + g, "ROOT=" + root, "REMOTE_URL=" + remote, "CLOCK0=" + strconv.FormatInt(clock, 10),
 		"PREFIX=" + prefix, "MAIN=" + prefix + "main", "FEAT=" + prefix + "feature", "TAG=" + prefix + "v1",
 	}
+	if d := os.Getenv("GOCOVERDIR"); d != "" {
+		// A coverage run: without it, gitdrop warns on stderr and the two
+		// runs differ.
+		env = append(env, "GOCOVERDIR="+d)
+	}
 	if remote != "" {
 		// Credentials for a real remote come from the caller's
 		// GIT_CONFIG_COUNT/KEY/VALUE variables (a credential helper).

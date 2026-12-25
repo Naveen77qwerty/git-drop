@@ -129,6 +129,10 @@ func newWorld(t *testing.T, seed int64) *world {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_EDITOR=true", "GIT_PAGER=cat", "TZ=" + machine, "LC_ALL=C",
 	}
+	if d := os.Getenv("GOCOVERDIR"); d != "" {
+		// A coverage run: without it, gitdrop warns after its JSON.
+		w.env = append(w.env, "GOCOVERDIR="+d)
+	}
 	w.must(root, "git", "init", "-q", "--bare", w.remote)
 	w.must(root, "git", "init", "-q", w.repo)
 	w.writeFile(w.repo, "base.txt")
