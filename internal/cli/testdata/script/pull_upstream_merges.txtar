@@ -1,0 +1,61 @@
+# A pull brings in the remote's commits, merges included. They are on the
+# remote already, so they never become queue entries. Before, a pull that
+# fast-forwarded over the remote's new merges stored each one as an entry
+# labelled "gitdrop pull" (the next sync marked it pushed), and a first pull
+# into an empty repository stored every merge among the newest 1000 commits.
+
+exec git init -q --bare remote.git
+exec git init -q up
+cd up
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec sh $WORK/merges.sh 1 3
+exec git push -q -u origin main
+
+# A fresh clone has nothing to pull.
+cd $WORK
+exec git clone -q remote.git clone
+cd clone
+exec gitdrop pull -q
+exec sh -c 'cat "$GITDROP_STATE"/repos/*/queue.json'
+! stdout '"commit_id"'
+
+# The remote gains three merges; the pull fast-forwards over them.
+cd $WORK/up
+exec sh $WORK/merges.sh 4 6
+exec git push -q
+cd $WORK/clone
+exec gitdrop pull -q
+exec git log -1 --format=%s
+stdout '^merge 6$'
+exec sh -c 'cat "$GITDROP_STATE"/repos/*/queue.json'
+! stdout '"commit_id"'
+exec gitdrop queue
+stdout 'Nothing outgoing'
+
+# A first pull into an empty repository.
+cd $WORK
+exec git init -q empty
+cd empty
+exec git remote add origin $WORK/remote.git
+exec gitdrop pull -q origin main
+exec git log -1 --format=%s
+stdout '^merge 6$'
+exec sh -c 'cat "$GITDROP_STATE"/repos/*/queue.json'
+! stdout '"commit_id"'
+
+-- merges.sh --
+# merges.sh FIRST LAST: one merge commit per number, each bringing in a
+# commit from its own topic branch.
+export GIT_AUTHOR_DATE=2026-12-01T09:00:00Z GIT_COMMITTER_DATE=2026-12-01T09:00:00Z
+for i in $(seq "$1" "$2"); do
+	git switch -qc "t$i" || exit 1
+	echo "$i" > "f$i"
+	git add "f$i" || exit 1
+	git commit -qm "topic $i" || exit 1
+	git switch -q main || exit 1
+	git merge -q --no-ff -m "merge $i" "t$i" || exit 1
+	git branch -qD "t$i" || exit 1
+done

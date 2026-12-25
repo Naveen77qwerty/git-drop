@@ -1,0 +1,42 @@
+# A pull request merge labels the queue entries of the commits it made. A
+# commit another terminal makes while it runs (here: when the merge moves
+# main, in a linked worktree on another branch, with plain Git) is not its
+# own and keeps its label. Before, every entry adopted during the merge was
+# labelled with the pull request.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git worktree add -q ../side -b side
+
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'add f'
+exec gitdrop pr create -t 'Add f'
+exec git switch -q main
+
+cp $WORK/reference-transaction .git/hooks/reference-transaction
+chmod 755 .git/hooks/reference-transaction
+exec gitdrop pr merge 1 --squash
+stdout '^Merged pull request #1 into main'
+exists $WORK/hook-ran
+exec gitdrop queue --json
+stdout '"subject": "Add f \(#1\)",[^}]*"kind": "squash"'
+stdout '"subject": "side during pr",[^}]*"kind": "adopted",\s*"reason": "made outside gitdrop"'
+! stdout '"subject": "side during pr",[^}]*"pr": 1'
+
+-- reference-transaction --
+#!/bin/sh
+# Once main moves, commit on side in the other worktree.
+[ "$1" = committed ] || exit 0
+grep -q ' refs/heads/main$' || exit 0
+[ -e "$WORK/hook-ran" ] && exit 0
+touch "$WORK/hook-ran"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+cd "$WORK/side" && git commit -q --allow-empty -m 'side during pr'

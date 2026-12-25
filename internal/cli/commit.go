@@ -560,13 +560,18 @@ func runRecorded(s *session, kind state.EntryKind, reason string, env []string, 
 		return err
 	}
 	newHead := s.head()
+	made, err := s.madeBetween(oldHead, newHead)
+	if err != nil {
+		return err
+	}
 	if err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
 		if newHead != "" && newHead != oldHead && s.repo.Branch != "" {
 			if err := s.claimNew(q, s.repo.Branch, oldHead, newHead, kind == state.KindMerge); err != nil {
 				return err
 			}
 		}
-		tagNew(q, since, kind, reason, 0)
+		// Only this run's commits: another terminal may commit meanwhile.
+		tagMade(q, since, made, kind, reason, 0)
 		return nil
 	}); err != nil {
 		return err

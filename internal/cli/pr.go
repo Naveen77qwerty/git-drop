@@ -627,13 +627,18 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 		}
 	}
 
+	made, err := s.madeBetween(baseTip, newTip)
+	if err != nil {
+		return err
+	}
 	if err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
 		if newTip != baseTip {
 			if err := s.claimNew(q, pr.Base, baseTip, newTip, kind == state.KindMerge); err != nil {
 				return err
 			}
 		}
-		tagNew(q, since, kind, fmt.Sprintf("pull request #%d", n), n)
+		// Only the merge's commits: another terminal may commit meanwhile.
+		tagMade(q, since, made, kind, fmt.Sprintf("pull request #%d", n), n)
 		return nil
 	}); err != nil {
 		return err

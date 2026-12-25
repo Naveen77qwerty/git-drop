@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -308,12 +309,20 @@ func (s *session) head() string {
 // without this a command that makes commits through Git (cherry-pick, a
 // concluded merge, a pull request merge) would leave them untracked in a
 // repository without one. With onlyMerges just the merge commits are
-// recorded: the commits a merge brings in keep their own history. tagNew
+// recorded: the commits a merge brings in keep their own history. Commits a
+// remote already has (the merges a pull brings in) are not new. tagMade
 // labels the new entries afterwards.
 func (s *session) claimNew(q *state.Queue, branch, old, new string, onlyMerges bool) error {
-	args := []string{"--topo-order", "--reverse", "--max-count=1000", new}
+	not, err := s.remoteBases(new)
+	if err != nil {
+		return GitError("cannot list the new commits", err)
+	}
 	if old != "" {
-		args = append(args, "--not", old)
+		not = append(not, old)
+	}
+	args := []string{"--topo-order", "--reverse", "--max-count=1000", new}
+	if len(not) > 0 {
+		args = append(append(args, "--not"), not...)
 	}
 	commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, args...)
 	if err != nil {
@@ -343,15 +352,59 @@ func (s *session) claimNew(q *state.Queue, branch, old, new string, onlyMerges b
 	return nil
 }
 
-// tagNew labels the queue entries adopted since seq (the commits a
-// gitdrop-run Git command just made) with the kind and reason that made them.
-// For kind merge only merge commits are labelled (the merged-in commits keep
-// their own history); otherwise only non-merge commits are. pr, if set, is
-// recorded on every new entry.
-func tagNew(q *state.Queue, since int64, kind state.EntryKind, reason string, pr int) {
+// remoteBases returns where commit's history meets the remote-tracking
+// branches: what commit shares with them is behind these. merge-base, not
+// --not --remotes, for the reason queue.Sync gives.
+func (s *session) remoteBases(commit string) ([]string, error) {
+	tracking, err := git.TrackingRefs(s.ctx, s.opts.Git, s.repo.Root, "")
+	if err != nil {
+		return nil, err
+	}
+	var tips []string
+	for _, id := range tracking {
+		if !slices.Contains(tips, id) {
+			tips = append(tips, id)
+		}
+	}
+	if len(tips) == 0 {
+		return nil, nil
+	}
+	slices.Sort(tips)
+	return git.MergeBases(s.ctx, s.opts.Git, s.repo.Root, commit, tips...)
+}
+
+// madeBetween returns the commits in old..new, the ones a command that moved
+// HEAD from old to new added to it; none if HEAD did not move.
+func (s *session) madeBetween(old, new string) (map[string]bool, error) {
+	made := map[string]bool{}
+	if new == "" || new == old {
+		return made, nil
+	}
+	args := []string{"rev-list", new}
+	if old != "" {
+		args = append(args, "--not", old)
+	}
+	res, err := s.opts.Git.Run(s.ctx, s.repo.Root, args...)
+	if err != nil {
+		return nil, GitError("cannot list the new commits", err)
+	}
+	for _, id := range strings.Fields(string(res.Stdout)) {
+		made[id] = true
+	}
+	return made, nil
+}
+
+// tagMade labels the queue entries adopted since seq whose commit is in made
+// (the commits a gitdrop-run Git command just made) with the kind and reason
+// that made them. Another terminal can commit while a command runs: those
+// entries are new too, but not the command's. For kind merge only merge
+// commits are labelled (the merged-in commits keep their own history);
+// otherwise only non-merge commits are. pr, if set, is recorded on all of
+// those entries, the merged-in ones too.
+func tagMade(q *state.Queue, since int64, made map[string]bool, kind state.EntryKind, reason string, pr int) {
 	for i := range q.Entries {
 		e := &q.Entries[i]
-		if e.Seq < since || (e.Kind != state.KindAdopted && e.Kind != state.KindMerge) {
+		if e.Seq < since || (e.Kind != state.KindAdopted && e.Kind != state.KindMerge) || !made[e.CommitID] {
 			continue
 		}
 		if pr != 0 {

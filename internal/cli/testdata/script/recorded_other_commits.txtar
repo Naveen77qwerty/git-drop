@@ -1,0 +1,64 @@
+# A command gitdrop runs through Git (merge, cherry-pick, pull) labels the
+# queue entries for the commits it made. Commits another terminal makes while
+# it runs (here: from the editor, in a linked worktree on another branch) are
+# not its own and keep their label. Before, every entry adopted during the
+# run was relabelled, so another terminal's merge was recorded as
+# "gitdrop merge" and its commit as a cherry-pick.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+exec git branch topic
+exec git worktree add -q ../side -b side
+cd ../side
+exec git switch -q topic
+edit t.txt topic
+exec git add t.txt
+exec git commit -qm 'topic work'
+exec git switch -q side
+cd ../repo
+
+exec git switch -qc feature
+edit f.txt feature
+exec git add f.txt
+exec git commit -qm 'feature work'
+exec git switch -q main
+edit m.txt main
+exec git add m.txt
+exec git commit -qm 'main work'
+chmod 755 $WORK/merge-editor.sh
+chmod 755 $WORK/pick-editor.sh
+
+# While gitdrop merge waits for its message, the other worktree merges topic
+# into side and commits there, with plain Git.
+env GIT_EDITOR=$WORK/merge-editor.sh
+exec gitdrop merge -q --edit feature
+exec gitdrop queue --json
+stdout '"subject": "Merge branch .feature.",[^}]*"kind": "merge",\s*"reason": "gitdrop merge"'
+stdout '"subject": "side merge",[^}]*"kind": "merge",\s*"reason": "made outside gitdrop"'
+stdout '"subject": "side commit",[^}]*"kind": "adopted"'
+
+# The same while gitdrop cherry-pick waits for its message.
+env GIT_EDITOR=$WORK/pick-editor.sh
+exec gitdrop cherry-pick -e topic
+exec gitdrop queue --json
+stdout '"subject": "topic work",[^}]*"kind": "cherry-pick"'
+stdout '"subject": "side during pick",[^}]*"kind": "adopted"'
+
+-- merge-editor.sh --
+#!/bin/sh
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+cd "$WORK/side" || exit 1
+git merge -q --no-ff -m 'side merge' topic || exit 1
+git commit -q --allow-empty -m 'side commit' || exit 1
+-- pick-editor.sh --
+#!/bin/sh
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+cd "$WORK/side" || exit 1
+git commit -q --allow-empty -m 'side during pick' || exit 1
