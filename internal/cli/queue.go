@@ -254,7 +254,7 @@ current branch would get, without changing anything.`,
 				if err != nil {
 					return scheduleError(err)
 				}
-				fmt.Fprintf(w, "  %2d. %-23s %s\n", i, s.fmtTime(a.ScheduledAt), s.describe(a, scheduled{req: req}))
+				fmt.Fprintf(w, "  %2d. %-23s %s\n", i, s.fmtTime(a.ScheduledAt), s.describe(a, scheduled{req: req}, state.Entry{}, ""))
 				items = append(items, schedule.LedgerItem{RepositoryID: s.id, ScheduledAt: a.ScheduledAt, Status: schedule.StatusReserved})
 				floor = a.ScheduledAt.Add(time.Second)
 			}

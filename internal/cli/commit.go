@@ -345,7 +345,7 @@ func scheduledCommit(s *session, sc scheduled) error {
 		return err
 	}
 	if final.State == state.EntryQueued {
-		fmt.Fprintf(s.opts.Err, "gitdrop: #%d queued for %s (%s)\n", final.Seq, s.fmtTime(final.ScheduledAt), s.describe(alloc, sc))
+		fmt.Fprintf(s.opts.Err, "gitdrop: #%d queued for %s (%s)\n", final.Seq, s.fmtTime(final.ScheduledAt), s.describe(alloc, sc, final, email))
 	}
 	return ExitStatus(code)
 }
@@ -401,10 +401,16 @@ func findSeq(q state.Queue, seq int64) int {
 	return -1
 }
 
-func (s *session) describe(a schedule.Allocation, sc scheduled) string {
+// describe says how the commit recorded as e counts, as queue --explain
+// will; email is the user's.
+func (s *session) describe(a schedule.Allocation, sc scheduled, e state.Entry, email string) string {
 	u := a.Usage
 	day := u.Date.Format("2006-01-02")
 	switch {
+	case e.Key.Email != "" && !strings.EqualFold(e.Key.Email, email):
+		return "another author: does not count"
+	case sc.kind == state.KindFixup && e.Forced:
+		return "forced: does not count" // its subject no longer marks a fixup
 	case sc.kind == state.KindFixup:
 		return "fixup: does not count"
 	case sc.forced && a.Bypassed:
