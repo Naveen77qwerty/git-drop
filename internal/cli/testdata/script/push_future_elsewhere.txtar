@@ -1,0 +1,69 @@
+# A commit of yours that is on another remote-tracking branch (a stale one,
+# for a branch deleted on the remote, or another remote's) is not outgoing,
+# so push moved the remote branch to it without checking its date: a
+# commit scheduled for later was published early. The destination branch
+# does not have it, so it waits like any other commit.
+
+exec git init -q --bare remote.git
+exec git init -q --bare second.git
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git remote add second $WORK/second.git
+exec git push -q second main
+
+# future is on origin/side, and side is then deleted on the remote: the
+# tracking ref stays until a fetch --prune.
+exec git switch -qc side
+edit f.txt 1
+exec git add f.txt
+gitat 2026-12-30T09:00:00Z commit -qm future
+exec git push -q --no-verify origin side
+exec git switch -q main
+exec git merge -q --ff-only side
+exec git --git-dir=$WORK/remote.git update-ref -d refs/heads/side
+exec git --git-dir=$WORK/remote.git rev-parse main
+cp stdout $WORK/base
+
+exec gitdrop push
+stdout '^main: nothing ready yet; 1 commit waits, next at 2026-12-30 09:00 UTC$'
+exec git --git-dir=$WORK/remote.git rev-parse main
+cmp stdout $WORK/base
+
+# Named to another remote, which has only base.
+exec gitdrop push second main
+stdout '^main: nothing ready yet; 1 commit waits, next at 2026-12-30 09:00 UTC$'
+exec git --git-dir=$WORK/second.git rev-parse main
+cmp stdout $WORK/base
+
+# A due commit on top does not carry the future one out either.
+edit a.txt more
+gitat 2026-12-21T09:00:00Z commit -qam due
+exec gitdrop push
+stdout '^main: nothing ready yet; '
+exec git --git-dir=$WORK/remote.git rev-parse main
+cmp stdout $WORK/base
+
+# Once it is due, it goes.
+env GITDROP_NOW=2026-12-31T00:00:00Z
+exec gitdrop push
+stdout '^main: pushed'
+exec git --git-dir=$WORK/remote.git log -1 --format=%s main
+stdout '^due$'
+
+# Someone else's commit dated later (a wrong clock) is theirs to publish:
+# it does not hold your push.
+exec git switch -qc mate origin/main
+env GIT_AUTHOR_EMAIL=mate@example.com GIT_COMMITTER_EMAIL=mate@example.com
+exec git commit -q --allow-empty -m 'mate future' --date=2027-02-01T00:00:00Z
+env GIT_AUTHOR_EMAIL=dev@example.com GIT_COMMITTER_EMAIL=dev@example.com
+exec git push -q --no-verify origin mate
+exec git --git-dir=$WORK/remote.git update-ref -d refs/heads/mate
+exec git switch -q main
+exec git merge -q --ff-only mate
+exec gitdrop push
+stdout '^main: pushed to origin/main \(no new commits\)$'

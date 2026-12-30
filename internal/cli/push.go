@@ -460,6 +460,24 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 		return 1, WithHint(SafetyError(fmt.Sprintf("%s: %s/%s has commits that %s does not; nothing pushed",
 			l.Branch.Name, remote, trimHeads(dest), l.Branch.Name)), divergeHint)
 	}
+	if target != "" {
+		// The lane holds only the commits on no remote-tracking branch, so
+		// a commit of yours on another one (a stale ref of a branch the
+		// remote deleted, another remote's) was carried out with target
+		// unchecked: dest does not have it, and this push publishes it.
+		late, err := laterOwnCommits(s, remote, dest, target)
+		if err != nil {
+			return 1, err
+		}
+		if len(late) > 0 {
+			next := late[0].Latest()
+			for _, c := range late {
+				next = later(next, c.Latest())
+			}
+			fmt.Fprintf(out, "%s: nothing ready yet; %s, next at %s\n", l.Branch.Name, plural(len(late), "commit waits", "commits wait"), s.fmtTime(next))
+			return 0, nil
+		}
+	}
 	if target == "" {
 		if len(waiting) == 0 {
 			fmt.Fprintf(out, "%s: nothing to push\n", l.Branch.Name)
@@ -500,6 +518,34 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 	}
 	fmt.Fprintln(out, msg)
 	return 0, nil
+}
+
+// laterOwnCommits returns the user's commits (authored or committed by
+// them, after .mailmap) that pushing target to remote's dest would add to
+// it, as last fetched, and that are dated later than now. Without a
+// remote-tracking ref for dest, the remote's other branches count as having
+// what they have. Someone else's commit dated later is theirs to publish.
+func laterOwnCommits(s *session, remote, dest, target string) ([]git.Commit, error) {
+	email, err := s.email()
+	if err != nil {
+		return nil, err
+	}
+	not := []string{"--remotes=" + remote}
+	if id, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/remotes/"+remote+"/"+trimHeads(dest)); err == nil {
+		not = []string{id}
+	}
+	commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, append([]string{target, "--not"}, not...)...)
+	if err != nil {
+		return nil, GitError("cannot list the commits being pushed", err)
+	}
+	var late []git.Commit
+	for _, c := range commits {
+		mine := strings.EqualFold(c.MappedEmail, email) || strings.EqualFold(c.MappedCommitterEmail, email)
+		if mine && c.Latest().After(s.now) {
+			late = append(late, c)
+		}
+	}
+	return late, nil
 }
 
 // pushRefspecs reports whether remote has remote.<name>.push refspecs, or
