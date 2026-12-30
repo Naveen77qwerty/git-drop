@@ -146,6 +146,13 @@ func TestBranchesAndContainment(t *testing.T) {
 		t.Errorf("with remote.pushDefault, side pushes to %q (%v), want origin", got[1].PushRemote, err)
 	}
 
+	// A tag with a branch's name makes %(refname:short) say heads/side;
+	// the branch is still side.
+	r.Git("tag", "side")
+	if got, err := Branches(bg, NewRunner(), r.Dir); err != nil || got[1].Name != "side" {
+		t.Errorf("with a tag named side, the branch is named %q (%v), want side", got[1].Name, err)
+	}
+
 	if ok, err := IsAncestor(bg, NewRunner(), r.Dir, pushed, local); !ok || err != nil {
 		t.Errorf("IsAncestor(pushed, local) = %v, %v", ok, err)
 	}

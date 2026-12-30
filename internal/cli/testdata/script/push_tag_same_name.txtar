@@ -1,0 +1,34 @@
+# A tag with a branch's name made gitdrop call the branch heads/dup: push
+# on dup said it had no commits, and push --all created refs/heads/heads/dup
+# on the remote. The branch is dup, whatever tags exist.
+
+exec git init -q --bare remote.git
+exec git init -q seed
+cd seed
+gitat 2026-01-01T09:00:00Z commit -q --allow-empty -m base
+exec git push -q $WORK/remote.git main
+cd $WORK
+exec git clone -q remote.git repo
+cd repo
+exec gitdrop setup
+exec git switch -qc dup
+exec gitdrop commit -q --allow-empty -m dup1
+exec git tag dup
+
+exec gitdrop queue
+stdout '^dup -> origin/dup \(new\): 1 commit, 1 ready to push$'
+! stdout heads/
+
+exec gitdrop push --all
+stdout '^dup: pushed 1 commit to origin/dup$'
+exec git ls-remote --heads $WORK/remote.git
+stdout 'refs/heads/dup$'
+! stdout 'refs/heads/heads/'
+
+# A tag named main: the current branch is still found and pushed.
+exec git switch -q main
+exec gitdrop commit -q --allow-empty -m m1
+exec git tag main
+env GITDROP_NOW=2026-12-22T11:00:00Z
+exec gitdrop push
+stdout '^main: pushed 1 commit to origin/main$'
