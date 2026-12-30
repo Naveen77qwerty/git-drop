@@ -657,7 +657,7 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 	}
 	fmt.Fprintf(w, "Merged pull request #%d into %s as %s (%s)\n", n, pr.Base, short(newTip), method)
 	if deleteBranch {
-		return deletePRBranch(w, s, pr)
+		return deletePRBranch(w, s, pr, headTip)
 	}
 	return nil
 }
@@ -803,7 +803,9 @@ func advanceBranch(s *session, branch, old, new string, pr int) error {
 		if wt.Branch != branch {
 			continue
 		}
-		if _, err := s.opts.Git.Run(s.ctx, wt.Path, "merge", "--ff-only", "--quiet", new); err != nil {
+		// --no-squash --commit override branch.<name>.mergeOptions, with
+		// which Git would only stage the change and leave the branch put.
+		if _, err := s.opts.Git.Run(s.ctx, wt.Path, "merge", "--ff-only", "--no-squash", "--commit", "--quiet", new); err != nil {
 			var ce *git.CommandError
 			detail := err.Error()
 			if errors.As(err, &ce) {
@@ -828,7 +830,14 @@ func advanceBranch(s *session, branch, old, new string, pr int) error {
 	return nil
 }
 
-func deletePRBranch(w io.Writer, s *session, pr state.PR) error {
+// deletePRBranch deletes the pull request's branch, unless it moved past
+// merged, the tip that was merged: its new commits are in no other branch.
+// shortcut: a commit made between this check and git branch -D is still lost.
+func deletePRBranch(w io.Writer, s *session, pr state.PR, merged string) error {
+	if cur, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+pr.Head); err == nil && cur != merged {
+		fmt.Fprintf(w, "Kept branch %s: it gained commits since the merge started\n", pr.Head)
+		return nil
+	}
 	wts, err := git.Worktrees(s.ctx, s.opts.Git, s.repo.Root)
 	if err != nil {
 		return GitError("cannot list working trees", err)

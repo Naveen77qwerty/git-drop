@@ -1,0 +1,27 @@
+# pr merge moves a checked-out base with git merge --ff-only, and Git adds
+# branch.<base>.mergeOptions to that command. With --squash there, Git only
+# staged the change: main stayed put, yet gitdrop said the pull request was
+# merged and -d deleted its branch. The base must really move.
+
+exec git init -q repo
+cd repo
+edit a.txt base
+exec git add a.txt
+gitat 2026-12-01T09:00:00Z commit -qm base
+exec git config branch.main.mergeOptions '--squash --no-commit'
+
+exec git switch -qc feature
+edit f.txt 1
+exec git add f.txt
+exec gitdrop commit -qm 'feature work'
+exec git switch -q main
+
+exec gitdrop pr create --head feature -t 'The feature'
+exec gitdrop pr merge 1 --merge -d
+stdout '^Merged pull request #1 into main as [0-9a-f]{7} \(merge\)$'
+exec git log -1 --format=%s main
+stdout '^Merge pull request #1'
+exec git status --porcelain
+! stdout .
+! exec git rev-parse -q --verify refs/heads/feature
+! stdout .
