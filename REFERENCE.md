@@ -71,7 +71,9 @@ The state lives in `$GITDROP_STATE`, else `$XDG_STATE_HOME/gitdrop`, else `~/.lo
 | `git push` to a URL, or to a remote never fetched | The hook checks only your own commits there (author or committer, after `.mailmap`): nothing says what that remote already has, and a teammate's wrong clock must not block you. |
 | `gitdrop -C <path> <command>` | Works. Other global options (`-c`, `--git-dir`) are refused before gitdrop's own commands. |
 | `gitdrop push --force`, `gitdrop push origin +main` | Refused. Use `--force-with-lease`. |
-| a branch whose upstream has another name (`git switch -c feature origin/main`) | `push` refuses, like Git's default, so feature work never lands on `main`; the catch-up timer refuses too. `git branch --unset-upstream feature`, then `gitdrop push -u`, pushes it as `origin/feature`. |
+| a branch whose upstream has another name (`git switch -c feature origin/main`) | `push` refuses, like Git's default, so feature work never lands on `main`. `push --all` sends it to `origin/feature`, as `git push --all` does; the timer waits until `origin/feature` exists. `git branch --unset-upstream feature`, then `gitdrop push -u`, pushes it as `origin/feature`. |
+| a branch behind its remote branch | `push` refuses, as Git rejects it; `gitdrop pull` first. `--all` and the timer pass it by. |
+| a commit of yours scheduled for later that is on another remote branch (a stale ref, another remote) | It still waits: moving a branch to it would publish it there. |
 | `gitdrop push origin feature` | Goes to `origin/feature`, whatever `feature`'s upstream is, as in Git. `-u` makes that the upstream. |
 | a branch whose remote branch was deleted (a merged pull request, then `fetch --prune`) | `queue` shows it `(gone)`. The timer (`push --all-due`) skips it; an explicit push re-creates it. |
 | a branch you never pushed | The timer leaves it alone (`does not exist yet; not pushed`): only `gitdrop push` creates a remote branch. After that first push the timer takes over. |
