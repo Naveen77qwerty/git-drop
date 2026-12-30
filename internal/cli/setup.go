@@ -380,12 +380,14 @@ config and the repositories' state are kept.`,
 					fmt.Fprintf(w, "Left pre-push hook %s alone: gitdrop did not write it\n", path)
 				}
 			}
+			root := s.repo.Root
 			err = s.locked(func(st *state.Store) error {
 				reg, err := st.LoadRegistry()
 				if err != nil {
 					return err
 				}
 				if i := reg.Find(s.id); i >= 0 {
+					root = reg.Repositories[i].Root // the main working tree, not a linked one
 					reg.Repositories = append(reg.Repositories[:i], reg.Repositories[i+1:]...)
 				}
 				if err := st.SaveRegistry(reg); err != nil {
@@ -416,7 +418,7 @@ config and the repositories' state are kept.`,
 				}
 				fmt.Fprintln(w, "Removed the queue, local pull requests and settings for this repository")
 			}
-			fmt.Fprintf(w, "Unregistered %s\n", s.repo.Root)
+			fmt.Fprintf(w, "Unregistered %s\n", root)
 			return nil
 		},
 	}

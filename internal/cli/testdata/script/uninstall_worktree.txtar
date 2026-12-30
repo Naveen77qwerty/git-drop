@@ -1,0 +1,12 @@
+# Uninstall run in a linked worktree removes the registration of the main
+# repository, and says so, rather than naming the worktree.
+
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec gitdrop setup
+exec git worktree add -q ../wt -b wtb
+cd ../wt
+exec gitdrop uninstall
+stdout '^Unregistered .*[/\\]repo$'
+! stdout 'Unregistered .*wt$'
