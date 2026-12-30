@@ -1,0 +1,24 @@
+# A branch behind its remote branch: git push rejects it (non-fast-forward)
+# and exits 1, so a script learns the remote has commits it lacks. gitdrop
+# said "nothing to push" and exited 0. An explicit push now refuses; --all
+# and the timer still pass such a branch by.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+gitat 2026-12-02T09:00:00Z commit -q --allow-empty -m more
+exec git push -q origin main
+exec git reset -q --hard HEAD~1
+
+! exec gitdrop push
+stderr '^gitdrop: main: origin/main has commits that main does not; nothing pushed$'
+stderr 'gitdrop pull'
+! exec gitdrop push origin main
+stderr 'origin/main has commits that main does not'
+
+exec gitdrop push --all
+! stderr .
+exec gitdrop push --all-due

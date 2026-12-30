@@ -479,6 +479,11 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 			return 0, nil
 		}
 	}
+	if target == "" && len(l.Commits) == 0 && !f.all && remoteAhead(s, remote, dest, l.Branch.Tip) {
+		// As git push, which rejects it as a non-fast-forward.
+		return 1, WithHint(SafetyError(fmt.Sprintf("%s: %s/%s has commits that %s does not; nothing pushed",
+			l.Branch.Name, remote, trimHeads(dest), l.Branch.Name)), "bring them in first: gitdrop pull")
+	}
 	if target == "" {
 		if len(waiting) == 0 {
 			fmt.Fprintf(out, "%s: nothing to push\n", l.Branch.Name)
@@ -571,6 +576,17 @@ func remoteBehind(s *session, remote, dest, tip string) bool {
 	}
 	ok, err := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, id, tip)
 	return id != tip && err == nil && ok
+}
+
+// remoteAhead reports whether remote's dest, as last fetched, has commits
+// beyond tip: tip is behind it.
+func remoteAhead(s *session, remote, dest, tip string) bool {
+	id, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/remotes/"+remote+"/"+trimHeads(dest))
+	if err != nil || id == tip {
+		return false
+	}
+	ok, err := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, tip, id)
+	return err == nil && ok
 }
 
 // pushAllDue pushes every lane of every registered repository.
