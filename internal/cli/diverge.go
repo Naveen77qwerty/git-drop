@@ -75,7 +75,13 @@ func resolveDiverged(s *session, l queue.Lane, remote, dest string, f pushFlags)
 		} else {
 			next = "resolve the conflicts, `gitdrop commit` to finish the merge, then `gitdrop push` again"
 			when := later(s.now, s.floorAfter("HEAD", l.Base))
-			err = runRecorded(s, state.KindMerge, "gitdrop push --merge", git.DateEnv(when), "merge", "--no-edit", strings.TrimPrefix(trackingRef(l), "refs/remotes/"))
+			// The short name gives Git's usual message, unless a local
+			// branch of that name would be merged instead.
+			theirs := strings.TrimPrefix(trackingRef(l), "refs/remotes/")
+			if _, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+theirs); err == nil {
+				theirs = trackingRef(l)
+			}
+			err = runRecorded(s, state.KindMerge, "gitdrop push --merge", git.DateEnv(when), "merge", "--no-edit", theirs)
 		}
 		var status exitStatus
 		if errors.As(err, &status) {
