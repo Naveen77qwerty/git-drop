@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -163,18 +162,26 @@ func guardAliases(opts Options, dir string, args []string) ([]string, error) {
 	if sub == "" {
 		return args, nil
 	}
-	pattern := `^(alias\.` + regexp.QuoteMeta(strings.ToLower(sub)) + `|help\.autocorrect)$`
-	values, err := git.ConfigMatching(context.Background(), opts.Git, dir, pattern)
+	// Read with the global options (-C <repo>, -c alias.x=...), as the Git
+	// run below will, and follow an alias of an alias.
+	values, err := git.ConfigMatching(context.Background(), opts.Git, dir, `^(alias\..*|help\.autocorrect)$`, global...)
 	if err != nil {
 		return args, nil // no usable config (for example git missing): let git report it
 	}
 	root := NewRootCommand(opts)
-	if alias, ok := values["alias."+strings.ToLower(sub)]; ok && !strings.HasPrefix(alias, "!") {
-		if fields := strings.Fields(alias); len(fields) > 0 && isOwn(root, fields[0]) && fields[0] != "help" {
+	name := strings.ToLower(sub)
+	for range 10 { // Git refuses deeper alias loops itself
+		alias, ok := values["alias."+name]
+		fields := strings.Fields(alias)
+		if !ok || strings.HasPrefix(alias, "!") || len(fields) == 0 {
+			break
+		}
+		if isOwn(root, fields[0]) && fields[0] != "help" {
 			return nil, WithHint(UnsupportedError(fmt.Sprintf(
-				"%q is a Git alias for %q, which gitdrop handles itself; running it as plain Git would skip gitdrop", sub, alias)),
+				"%q is a Git alias for %q, which gitdrop handles itself; running it as plain Git would skip gitdrop", name, alias)),
 				fmt.Sprintf("run `gitdrop %s` instead, or `gitdrop git %s` for plain Git", alias, sub))
 		}
+		name = strings.ToLower(fields[0])
 	}
 	if !autocorrectRuns(values["help.autocorrect"]) {
 		return args, nil

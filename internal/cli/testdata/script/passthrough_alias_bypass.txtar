@@ -1,0 +1,32 @@
+# An alias for a command gitdrop handles is refused, so it cannot run that
+# command as plain Git. The check read the config of the current directory
+# with no global options, and only one alias deep: -C <repo>, -c alias.x=...,
+# an alias of an alias, and help.autocorrect in the -C repository all ran a
+# plain git commit.
+
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git config alias.ci commit
+exec git config alias.cii ci
+cd $WORK
+
+! exec gitdrop -C repo ci --allow-empty -m via-C
+stderr 'is a Git alias for "commit"'
+cd repo
+! exec gitdrop -c alias.save=commit save --allow-empty -m via-c
+stderr '"save" is a Git alias for "commit"'
+! exec gitdrop cii --allow-empty -m chained
+stderr 'is a Git alias for'
+exec git config help.autocorrect immediate
+cd $WORK
+! exec gitdrop -C repo commmit --allow-empty -m typo
+cd repo
+exec git log --format=%s
+! stdout 'via-C|via-c|chained|typo'
+
+# A plain alias still runs.
+exec git config alias.lg 'log --format=%s'
+cd $WORK
+exec gitdrop -C repo lg -1
+stdout '^base$'
