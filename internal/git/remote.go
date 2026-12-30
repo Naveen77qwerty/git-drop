@@ -86,31 +86,36 @@ func TrackingRefs(ctx context.Context, runner *Runner, dir, remote string) (map[
 	return refs, nil
 }
 
-// Fetches reports whether remote's fetch refspecs (remote.<name>.fetch) map
-// ref, a full ref name on the remote, to a local ref. Only for such a ref
-// does git push update a remote-tracking ref: a clone made with
-// --single-branch maps just its one branch. Negative refspecs (^<src>) are
-// ignored: git push still updates the remote-tracking ref of a branch one
-// excludes.
-func Fetches(ctx context.Context, runner *Runner, dir, remote, ref string) (bool, error) {
+// FetchDests returns the local refs that remote's fetch refspecs
+// (remote.<name>.fetch) map ref, a full ref name on the remote, to. Only for
+// such a ref does git push update a remote-tracking ref: a clone made with
+// --single-branch maps just its one branch. gitdrop reads
+// refs/remotes/<remote>/<branch>; a ref fetched only elsewhere is one it
+// never sees move. Negative refspecs (^<src>) are ignored: git push still
+// updates the remote-tracking ref of a branch one excludes.
+func FetchDests(ctx context.Context, runner *Runner, dir, remote, ref string) ([]string, error) {
 	res, err := runner.Run(ctx, dir, "config", "--get-all", "remote."+remote+".fetch")
 	if exitCode(err) == 1 {
-		return false, nil // no fetch refspecs
+		return nil, nil // no fetch refspecs
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	var out []string
 	for _, spec := range splitLines(res.Stdout) {
 		src, dst, ok := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
 		if !ok || dst == "" {
 			continue // fetched into FETCH_HEAD only, or a negative refspec
 		}
 		prefix, suffix, glob := strings.Cut(src, "*")
-		if src == ref || glob && len(ref) >= len(prefix)+len(suffix) && strings.HasPrefix(ref, prefix) && strings.HasSuffix(ref, suffix) {
-			return true, nil
+		switch {
+		case src == ref:
+			out = append(out, dst)
+		case glob && len(ref) >= len(prefix)+len(suffix) && strings.HasPrefix(ref, prefix) && strings.HasSuffix(ref, suffix):
+			out = append(out, strings.Replace(dst, "*", ref[len(prefix):len(ref)-len(suffix)], 1))
 		}
 	}
-	return false, nil
+	return out, nil
 }
 
 func splitLines(b []byte) []string {

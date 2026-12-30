@@ -1,0 +1,30 @@
+# With remote.origin.fetch = +refs/heads/*:refs/remotes/myorigin/*, the push
+# went through but gitdrop never saw origin/main move: the pushed commit
+# showed as outgoing, "blocked", forever. gitdrop reads only
+# refs/remotes/<remote>/<branch>, so it now refuses before pushing and says
+# how to fetch there.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git remote add origin $WORK/remote.git
+exec git config remote.origin.fetch '+refs/heads/*:refs/remotes/myorigin/*'
+exec git push -q origin main
+exec git fetch -q origin
+exec git branch -u myorigin/main
+exec gitdrop commit -q --allow-empty -m c1
+
+! exec gitdrop push origin main
+stderr '^gitdrop: main: this clone fetches origin/main into refs/remotes/myorigin/main, not refs/remotes/origin/main, so gitdrop could not tell what reached it; nothing pushed$'
+stderr 'git config remote.origin.fetch .\+refs/heads/\*:refs/remotes/origin/\*., then git fetch origin'
+exec git --git-dir=$WORK/remote.git log -1 --format=%s main
+stdout '^base$'
+
+exec git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+exec git fetch -q origin
+exec git branch -u origin/main
+exec gitdrop push origin main
+stdout '^main: pushed 1 commit to origin/main$'
+exec gitdrop queue
+! stdout blocked

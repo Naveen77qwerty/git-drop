@@ -806,14 +806,28 @@ func checkUpstreamName(s *session, l queue.Lane, dest string) error {
 // other branch would stay outgoing, and every later push would report them
 // pushed again.
 func checkFetched(s *session, l queue.Lane, dest string) error {
-	ok, err := git.Fetches(s.ctx, s.opts.Git, s.repo.Root, l.Remote, dest)
+	dsts, err := git.FetchDests(s.ctx, s.opts.Git, s.repo.Root, l.Remote, dest)
 	if err != nil {
 		return GitError("cannot read remote."+l.Remote+".fetch", err)
 	}
-	if ok {
-		return nil
-	}
 	r, name := l.Remote, trimHeads(dest)
+	// gitdrop reads refs/remotes/<remote>/<branch>; fetched (or tracked as
+	// the upstream) only elsewhere, it would never see the push land, and
+	// the commits would look outgoing forever.
+	want := "refs/remotes/" + r + "/" + name
+	elsewhere := ""
+	switch {
+	case l.Branch.Remote == r && l.Branch.RemoteRef == dest && l.Branch.TrackingRef != "" && l.Branch.TrackingRef != want:
+		elsewhere = l.Branch.TrackingRef
+	case slices.Contains(dsts, want):
+		return nil
+	case len(dsts) > 0:
+		elsewhere = dsts[0]
+	}
+	if elsewhere != "" {
+		return WithHint(SafetyError(fmt.Sprintf("%s: this clone fetches %s/%s into %s, not %s, so gitdrop could not tell what reached it; nothing pushed", l.Branch.Name, r, name, elsewhere, want)),
+			fmt.Sprintf("fetch it there: git config remote.%s.fetch '+refs/heads/*:refs/remotes/%s/*', then git fetch %s", r, r, r))
+	}
 	return WithHint(SafetyError(fmt.Sprintf("%s: this clone does not fetch %s/%s, so gitdrop could not tell what reached it; nothing pushed", l.Branch.Name, r, name)),
 		fmt.Sprintf("add it to remote.%s.fetch: git remote set-branches --add %s %s, then push again (if %s already has %s, git fetch %s first)", r, r, name, r, name, r))
 }

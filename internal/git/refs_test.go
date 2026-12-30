@@ -231,3 +231,30 @@ func TestWorktreesAndDefaultBranch(t *testing.T) {
 		t.Errorf("DefaultBranch without candidates = %q", got)
 	}
 }
+
+// FetchDests says where a remote branch is fetched to; gitdrop needs
+// refs/remotes/<remote>/<branch> among them.
+func TestFetchDests(t *testing.T) {
+	r, _ := withBareRemote(t)
+	cases := []struct {
+		specs []string
+		ref   string
+		want  []string
+	}{
+		{[]string{"+refs/heads/*:refs/remotes/origin/*"}, "refs/heads/main", []string{"refs/remotes/origin/main"}},
+		{[]string{"+refs/heads/main:refs/remotes/origin/main"}, "refs/heads/feat", nil},
+		{[]string{"+refs/heads/*:refs/remotes/myorigin/*"}, "refs/heads/main", []string{"refs/remotes/myorigin/main"}},
+		{[]string{"+refs/heads/main:refs/remotes/origin/other"}, "refs/heads/main", []string{"refs/remotes/origin/other"}},
+		{[]string{"+refs/heads/feat/*:refs/remotes/origin/feat/*"}, "refs/heads/feat/x", []string{"refs/remotes/origin/feat/x"}},
+		{[]string{"refs/heads/main"}, "refs/heads/main", nil}, // FETCH_HEAD only
+	}
+	for _, tc := range cases {
+		r.Git("config", "--unset-all", "remote.origin.fetch")
+		for _, sp := range tc.specs {
+			r.Git("config", "--add", "remote.origin.fetch", sp)
+		}
+		if got, err := FetchDests(bg, NewRunner(), r.Dir, "origin", tc.ref); !reflect.DeepEqual(got, tc.want) || err != nil {
+			t.Errorf("FetchDests(%v, %s) = %v, %v; want %v", tc.specs, tc.ref, got, err, tc.want)
+		}
+	}
+}
