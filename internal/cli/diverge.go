@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Naveen77qwerty/git-drop/internal/git"
@@ -93,9 +94,18 @@ func resolveDiverged(s *session, l queue.Lane, remote, dest string, f pushFlags)
 			return 1, err
 		}
 	case divergeKeepRemote:
-		kept := "refs/gitdrop/kept/" + name + "-" + s.now.Format("20060102-150405")
-		if _, err := s.opts.Git.Run(s.ctx, s.repo.Root, "update-ref", kept, l.Branch.Tip, ""); err != nil {
-			return 1, GitError("cannot save your commits", err)
+		// Named to the second; a second run within it takes -2, -3, ...
+		stamp := "refs/gitdrop/kept/" + name + "-" + s.now.Format("20060102-150405")
+		kept := stamp
+		for n := 2; ; n++ {
+			_, err := s.opts.Git.Run(s.ctx, s.repo.Root, "update-ref", kept, l.Branch.Tip, "")
+			if err == nil {
+				break
+			}
+			if _, taken := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, kept); taken != nil || n > 100 {
+				return 1, GitError("cannot save your commits", err)
+			}
+			kept = stamp + "-" + strconv.Itoa(n)
 		}
 		if name == s.repo.Branch {
 			// --keep refuses rather than lose uncommitted changes it would touch.

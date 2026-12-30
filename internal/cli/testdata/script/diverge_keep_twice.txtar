@@ -1,0 +1,32 @@
+# push --keep-remote saves your commits as refs/gitdrop/kept/<branch>-<time>,
+# to the second. A second run in the same second could not save them
+# ("reference already exists") and failed. It saves under the next free
+# name.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+cd $WORK
+exec git clone -q remote.git mate
+cd mate
+gitat 2026-12-22T09:00:00Z commit -q --allow-empty -m mate1
+exec git push -q origin main
+cd $WORK/repo
+gitat 2026-12-22T09:01:00Z commit -q --allow-empty -m mine1
+exec git fetch -q
+exec gitdrop push --keep-remote
+stdout 'saved as refs/gitdrop/kept/main-20261222-100000 '
+
+cd $WORK/mate
+gitat 2026-12-22T09:02:00Z commit -q --allow-empty -m mate2
+exec git push -q origin main
+cd $WORK/repo
+gitat 2026-12-22T09:03:00Z commit -q --allow-empty -m mine2
+exec git fetch -q
+exec gitdrop push --keep-remote
+stdout 'saved as refs/gitdrop/kept/main-20261222-100000-2 '
+exec git log -1 --format=%s refs/gitdrop/kept/main-20261222-100000-2
+stdout '^mine2$'
