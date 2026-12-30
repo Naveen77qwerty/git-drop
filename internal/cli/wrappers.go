@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Naveen77qwerty/git-drop/internal/git"
+	"github.com/Naveen77qwerty/git-drop/internal/gitargs"
 	"github.com/Naveen77qwerty/git-drop/internal/schedule"
 	"github.com/Naveen77qwerty/git-drop/internal/state"
 	"github.com/spf13/cobra"
@@ -272,6 +273,11 @@ Finishing a stopped revert with --continue also takes a slot.`,
 			if hasOpt(args, 'n', "no-commit", pickValues) {
 				// Only the index changes; the commit made afterwards takes the slot.
 				return runRecorded(s, state.KindRevert, "gitdrop revert", nil, append([]string{"revert"}, args...)...)
+			}
+			// Each revert commit is scheduled like gitdrop commit, so the
+			// same states are refused.
+			if err := commitState(s.repo, gitargs.Commit{}); err != nil {
+				return err
 			}
 			if hasOpt(args, 0, "continue", pickValues) {
 				return revertOne(s, append([]string{"revert"}, args...))

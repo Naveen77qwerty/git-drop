@@ -1,0 +1,29 @@
+# gitdrop commit refuses to schedule on a detached HEAD (no branch's queue
+# would hold the commit) and in a shallow clone (today's commits cannot be
+# counted). gitdrop revert schedules its commits the same way, but skipped
+# those checks.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+edit x.txt x
+exec git add x.txt
+gitat 2026-12-02T09:00:00Z commit -qm x1
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+
+exec git switch -q --detach HEAD
+! exec gitdrop revert --no-edit HEAD
+stderr 'HEAD is detached'
+exec git log -1 --format=%s
+stdout '^x1$'
+exec git switch -q main
+
+cd $WORK
+exec git clone -q --depth 1 file://$WORK/remote.git shallow
+cd shallow
+! exec gitdrop revert --no-edit HEAD
+stderr 'shallow clone'
+exec git log -1 --format=%s
+stdout '^x1$'
