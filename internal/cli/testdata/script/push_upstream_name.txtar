@@ -1,7 +1,8 @@
 # A branch whose upstream has another name (git switch -c feature origin/main
 # sets origin/main as its upstream) is not pushed into that upstream. Git's
-# default, push.default=simple, refuses this, and so does gitdrop, the timer's
-# push --all-due included, so feature work never lands on main by accident.
+# default, push.default=simple, refuses this, and so does gitdrop (the timer
+# pushes to the branch's own name, as git push --all does), so feature work
+# never lands on main by accident.
 # push.default=upstream allows it on purpose.
 
 exec git init -q --bare remote.git
@@ -24,8 +25,10 @@ exec gitdrop commit -qm 'feature work'
 stderr '^gitdrop: feature: its upstream is origin/main, a branch with another name; nothing pushed$'
 stderr 'git branch --unset-upstream feature, then gitdrop push -u'
 stderr 'git config push.default upstream'
-! exec gitdrop push --all-due
-stderr 'its upstream is origin/main, a branch with another name'
+# The timer, like git push --all, would go to origin/feature, which it
+# never creates.
+exec gitdrop push --all-due
+stdout '^feature: origin/feature does not exist yet; not pushed'
 exec git -C $WORK/remote.git log --format=%s main
 ! stdout 'feature work'
 

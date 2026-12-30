@@ -242,12 +242,12 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 				// remote branch, so they look outgoing; the timer must not
 				// re-create the branch the remote deleted.
 				fmt.Fprintf(f.say(s), "%s: %s/%s is gone (deleted on the remote); not pushed\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
-			case f.allDue && l.Remote != "" && l.Base == "":
+			case f.allDue && l.Remote != "" && !tracked(s, l.Remote, l.Branch.Name):
 				// Only an explicit push creates a remote branch: the timer must
 				// not publish a new branch, or re-create a fork branch that was
 				// deleted after its merge (Gone covers only the upstream).
 				// shortcut: trusts the last fetch, so a branch deleted on the remote but not yet pruned here is re-created; ask the remote (git ls-remote) if that is reported.
-				fmt.Fprintf(f.say(s), "%s: %s/%s does not exist yet; not pushed (run gitdrop push to create it)\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
+				fmt.Fprintf(f.say(s), "%s: %s/%s does not exist yet; not pushed (run gitdrop push to create it)\n", l.Branch.Name, l.Remote, l.Branch.Name)
 			case f.allDue && l.Remote != "" && pushRefspecs(s, l.Remote):
 				// remote.<name>.push sends pushes elsewhere (Gerrit's
 				// refs/for/main, a review step); the timer pushes straight
@@ -326,9 +326,10 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		}
 	}
 	failed := 0
-	// push.default=current pushes to the branch of the same name, as a
-	// named branch goes, whatever the upstream.
-	named := !f.all && (len(args) > 1 || mode == "current")
+	// --all (as git push --all) and push.default=current push to the
+	// branch of the same name, as a named branch goes, whatever the
+	// upstream.
+	named := f.all || len(args) > 1 || mode == "current"
 	for _, l := range lanes {
 		if code, err := pushLane(s, l, remote, named, f); err != nil || code != 0 {
 			if err != nil {
@@ -546,6 +547,12 @@ func laterOwnCommits(s *session, remote, dest, target string) ([]git.Commit, err
 		}
 	}
 	return late, nil
+}
+
+// tracked reports whether remote has branch, as last fetched.
+func tracked(s *session, remote, branch string) bool {
+	_, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/remotes/"+remote+"/"+branch)
+	return err == nil
 }
 
 // pushRefspecs reports whether remote has remote.<name>.push refspecs, or
