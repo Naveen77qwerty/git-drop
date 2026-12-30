@@ -662,7 +662,11 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Merged pull request #%d into %s as %s (%s)\n", n, pr.Base, short(newTip), method)
+	note := ""
+	if !slot.moved.IsZero() {
+		note = fmt.Sprintf(", scheduled for %s: today is full", s.fmtTime(slot.moved))
+	}
+	fmt.Fprintf(w, "Merged pull request #%d into %s as %s (%s)%s\n", n, pr.Base, short(newTip), method, note)
 	if deleteBranch {
 		return deletePRBranch(w, s, pr, headTip)
 	}
@@ -749,6 +753,9 @@ func prSquash(s *session, pr state.PR, baseTip, headTip, message string, hold *r
 			return StateError("cannot lock the reservation", err)
 		}
 		hold.seq, hold.hold = e.Seq, f
+		if a.Reason == schedule.ReasonOverflow {
+			hold.moved = slot
+		}
 		return nil
 	})
 	if err != nil {
@@ -766,6 +773,8 @@ func prSquash(s *session, pr state.PR, baseTip, headTip, message string, hold *r
 type reservation struct {
 	seq  int64
 	hold *os.File
+	// moved is the slot when today was full and it went to a later day.
+	moved time.Time
 }
 
 // end releases the reservation within a queue update. With commit, the

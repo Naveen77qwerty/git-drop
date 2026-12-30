@@ -1,0 +1,17 @@
+# A squash merge takes a slot like a commit. When today was full it took the
+# next day's without a word: the merge line said only "(squash)". It now
+# says when the squash is scheduled and why.
+
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec gitdrop limit 1
+exec gitdrop commit -q --allow-empty -m c1
+exec git switch -qc feat
+edit f.txt 1
+exec git add f.txt
+exec gitdrop force -q -m f1
+exec git switch -q main
+exec gitdrop pr create --head feat -t 'Full day'
+exec gitdrop pr merge 1 --squash
+stdout '^Merged pull request #1 into main as [0-9a-f]{7} \(squash\), scheduled for 2026-12-23 00:00 UTC: today is full$'
