@@ -597,3 +597,26 @@ func TestNoTwoCommitsShareASecond(t *testing.T) {
 
 // dayStart is the UTC date of t, for tests that work in UTC.
 func dayStart(t time.Time) time.Time { return civil(t.UTC()) }
+
+// At 23:59:59 with that second taken, the next free second is tomorrow's
+// midnight: it is not today. The commit goes to the next day with room (a
+// full tomorrow is skipped), and a commit asked for today is refused.
+func TestTodayDoesNotRollIntoTomorrow(t *testing.T) {
+	last := utc(2026, 12, 24, 23, 59, 59)
+	tomorrow := utc(2026, 12, 25, 0, 0, 0)
+	items := []LedgerItem{item("r", last, StatusCommitted)}
+	items = append(items, item("r", tomorrow, StatusCommitted), item("r", tomorrow.Add(time.Hour), StatusCommitted))
+	p := Policy{Limit: 2}
+	r := req()
+	r.Now = last
+
+	a := mustAllocate(t, r, items, p)
+	if !a.ScheduledAt.Equal(utc(2026, 12, 26, 0, 0, 0)) || a.Usage.Count != 1 {
+		t.Errorf("natural: %+v, want 2026-12-26 00:00 (12-25 is full), 1 of 2", a)
+	}
+
+	r.Date = &now
+	if a, err := Allocate(r, items, p); !errors.Is(err, ErrNoSlot) {
+		t.Errorf("requested today: %+v, %v; want ErrNoSlot", a, err)
+	}
+}
