@@ -203,6 +203,9 @@ func wall(loc *time.Location, d time.Time, tod time.Duration) (time.Time, bool) 
 }
 
 func noSuchTime(d time.Time, tod time.Duration, loc *time.Location) error {
-	return fmt.Errorf("%w: %s %02d:%02d does not exist in %s (the clocks skip it)",
-		ErrNoSuchTime, d.Format("2006-01-02"), int(tod/time.Hour), int(tod%time.Hour/time.Minute), loc)
+	clock := fmt.Sprintf("%02d:%02d", int(tod/time.Hour), int(tod%time.Hour/time.Minute))
+	if sec := int(tod % time.Minute / time.Second); sec != 0 {
+		clock += fmt.Sprintf(":%02d", sec)
+	}
+	return fmt.Errorf("%w: %s %s does not exist in %s (the clocks skip it)", ErrNoSuchTime, d.Format("2006-01-02"), clock, loc)
 }
