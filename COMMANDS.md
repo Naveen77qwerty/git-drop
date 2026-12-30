@@ -1249,6 +1249,8 @@ and follows an alias of an alias. Aliases for other commands, and shell
 aliases (`!...`), work. `help.autocorrect` cannot turn a typo into a plain
 `git commit`: gitdrop asks Git for suggestions only.
 
+**`gitdrop --version`** prints Git's version on stdout, as `git --version` does, and gitdrop's own on stderr; `gitdrop version` prints only gitdrop's.
+
 **`gitdrop git <args>`** always runs plain Git, even `gitdrop git commit` or
 `gitdrop git push --force`. It is the escape hatch for anything gitdrop
 refuses.
@@ -1261,7 +1263,7 @@ gitdrop's help. For `merge`, `rebase`, `cherry-pick`, `revert` and `pull`,
 **Checked by** `global-C`, `global-c`, `global-no-pager`, `global-git-dir`,
 `commit-global-C`, `help-of-pass-through`, `config-alias`,
 `refuse-commit-alias`, `outside-repository`; [passthrough.txtar](internal/cli/testdata/script/passthrough.txtar),
-[passthrough_alias_bypass.txtar](internal/cli/testdata/script/passthrough_alias_bypass.txtar), [now_invalid.txtar](internal/cli/testdata/script/now_invalid.txtar).
+[passthrough_alias_bypass.txtar](internal/cli/testdata/script/passthrough_alias_bypass.txtar), [now_invalid.txtar](internal/cli/testdata/script/now_invalid.txtar), [version_flag.txtar](internal/cli/testdata/script/version_flag.txtar).
 
 ---
 

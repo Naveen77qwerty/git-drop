@@ -106,6 +106,12 @@ func Main(opts Options, args []string) int {
 	case own:
 		root.SetArgs(args)
 		return Execute(root, opts.Err)
+	case len(args) == 1 && args[0] == "--version":
+		// Git's line stays on stdout for scripts that parse git --version;
+		// a person also sees which gitdrop answered.
+		code := passThrough(opts, args, true)
+		fmt.Fprintf(opts.Err, "gitdrop %s\n", opts.Version)
+		return code
 	default:
 		return passThrough(opts, args, true)
 	}
