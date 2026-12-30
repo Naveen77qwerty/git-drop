@@ -1,0 +1,20 @@
+# "-" names the branch checked out before, for git revert and cherry-pick as
+# for merge.
+
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git switch -qc other
+edit o.txt o
+exec git add o.txt
+exec gitdrop commit -qm other1
+exec git switch -q main
+exec gitdrop cherry-pick -
+exec git log -1 --format=%s
+stdout '^other1$'
+exec git switch -q other
+exec git switch -q main
+exec gitdrop revert --no-edit -
+stderr 'queued for'
+exec git log -1 --format=%s
+stdout '^Revert "other1"$'

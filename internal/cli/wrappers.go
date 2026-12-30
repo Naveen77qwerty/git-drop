@@ -137,11 +137,10 @@ conflict, resolve it and finish with gitdrop commit (or gitdrop merge
 			}
 			_, sides := splitRevs(args, mergeValues)
 			revs := append([]string{"HEAD"}, sides...)
+			revs = previousBranch(revs) // git merge - merges the previous branch
 			switch {
 			case hasOpt(args, 0, "continue", mergeValues):
 				revs = append(revs, "MERGE_HEAD")
-			case slices.Contains(args, "-"):
-				revs = append(revs, "@{-1}") // git merge - merges the previous branch
 			case len(revs) == 1:
 				revs = append(revs, "@{upstream}") // a bare git merge merges the upstream
 			}
@@ -222,6 +221,7 @@ so the branch stays in order.`,
 					"run `gitdrop cherry-pick -n -m 1 <merge>`, then `gitdrop commit` to give it a slot")
 			}
 			_, revs := splitRevs(args, pickValues)
+			revs = previousBranch(revs)
 			env := []string{"GIT_COMMITTER_DATE=" + git.FormatDate(pickDate(s, revs))}
 			return runRecorded(s, state.KindCherryPick, "gitdrop cherry-pick", env, append([]string{"cherry-pick"}, args...)...)
 		})
@@ -283,6 +283,7 @@ Finishing a stopped revert with --continue also takes a slot.`,
 				return revertOne(s, append([]string{"revert"}, args...))
 			}
 			flags, revs := splitRevs(args, pickValues)
+			revs = previousBranch(revs)
 			if len(revs) == 0 {
 				// Git prints its usage, or reports an option it does not know.
 				return plain(s, append([]string{"revert"}, args...)...)
@@ -326,7 +327,7 @@ func splitRevs(args []string, o cmdOpts) (flags, revs []string) {
 		switch {
 		case a == "--":
 			return flags, append(revs, args[i+1:]...)
-		case strings.HasPrefix(a, "-"):
+		case strings.HasPrefix(a, "-") && a != "-": // a lone "-" is a revision
 			flags = append(flags, a)
 			if takesNext(a, o) && i+1 < len(args) {
 				i++
@@ -337,6 +338,18 @@ func splitRevs(args []string, o cmdOpts) (flags, revs []string) {
 		}
 	}
 	return flags, revs
+}
+
+// previousBranch returns revs with "-", which merge, cherry-pick and revert
+// read as the branch checked out before, spelled @{-1}.
+func previousBranch(revs []string) []string {
+	out := slices.Clone(revs)
+	for i, r := range out {
+		if r == "-" {
+			out[i] = "@{-1}"
+		}
+	}
+	return out
 }
 
 // takesNext reports whether option a takes the next argument as its value,
