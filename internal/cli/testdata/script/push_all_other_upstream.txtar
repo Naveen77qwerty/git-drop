@@ -1,0 +1,38 @@
+# git push --all pushes each branch to the remote branch of the same name,
+# whatever its upstream and push.default. gitdrop push --all went to the
+# upstream instead: a branch tracking origin/main was refused, and under
+# push.default=upstream its work landed on origin/main (the timer did the
+# same every hour).
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git --git-dir=$WORK/remote.git rev-parse main
+cp stdout $WORK/base
+
+exec git switch -qc feat origin/main
+exec gitdrop commit -q --allow-empty -m feat1
+exec gitdrop push --all
+stdout '^feat: pushed 1 commit to origin/feat$'
+exec git --git-dir=$WORK/remote.git rev-parse main
+cmp stdout $WORK/base
+
+exec git config push.default upstream
+exec git switch -qc up origin/main
+exec gitdrop commit -q --allow-empty -m up1
+env GITDROP_NOW=2026-12-22T12:00:00Z
+exec gitdrop push --all
+stdout '^up: pushed 1 commit to origin/up$'
+exec git --git-dir=$WORK/remote.git rev-parse main
+cmp stdout $WORK/base
+
+# The timer creates no remote branch: up2's own-name branch does not exist.
+exec git switch -qc up2 origin/main
+exec gitdrop commit -q --allow-empty -m up2
+exec gitdrop push --all-due
+stdout '^up2: origin/up2 does not exist yet; not pushed \(run gitdrop push to create it\)$'
+exec git --git-dir=$WORK/remote.git rev-parse main
+cmp stdout $WORK/base

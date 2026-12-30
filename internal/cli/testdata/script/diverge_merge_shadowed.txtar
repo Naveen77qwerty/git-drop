@@ -1,0 +1,30 @@
+# push --merge merged "origin/main", which Git reads as a local branch of
+# that name when one exists: the local branch (here with a commit scheduled
+# for later) went into main and the remote's commits did not. It merges the
+# remote-tracking branch.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+exec git branch origin/main
+exec git switch -q origin/main
+exec gitdrop commit -q --allow-empty --date 2026-12-30 --at 10:00 -m shadow
+exec git switch -q main
+cd $WORK
+exec git clone -q remote.git mate
+cd mate
+gitat 2026-12-22T09:00:00Z commit -q --allow-empty -m mate1
+exec git push -q origin main
+cd $WORK/repo
+exec gitdrop commit -q --allow-empty -m mine
+exec git fetch -q
+
+exec gitdrop push --merge
+exec git log --format=%s main
+stdout '^mate1$'
+! stdout '^shadow$'
+exec git log -1 --format=%s main
+stdout '^Merge remote-tracking branch .(refs/remotes/)?origin/main.$'

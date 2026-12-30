@@ -1,0 +1,11 @@
+# gitdrop --version went to Git and printed only "git version ...", so it
+# looked as if gitdrop had no version. Git's line stays on stdout (scripts
+# that parse git --version through gitdrop keep working); gitdrop's own goes
+# to stderr.
+
+exec gitdrop --version
+stdout '^git version '
+! stdout gitdrop
+stderr '^gitdrop test$'
+exec gitdrop version
+stdout '^gitdrop test$'

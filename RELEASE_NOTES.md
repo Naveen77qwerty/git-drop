@@ -2,7 +2,7 @@
 
 ## Unreleased: first prototype
 
-Not tagged yet. This is the state of `main` as of 2026-12-25.
+Not tagged yet. This is the state of `main` as of 2026-12-30.
 
 ### What it does
 
@@ -105,6 +105,17 @@ A second review round, plus a timing run on a large repository, found:
 - **Another terminal's commits were labelled as gitdrop's.** A commit made in another worktree while `gitdrop merge`, `cherry-pick`, `pull` or `pr merge` ran was shown as theirs. And a pull recorded the remote's merge commits as queue entries: 50 entries for a pull over 50 upstream merges, and every merge in the newest 1000 commits for a first pull into an empty repository. Both are fixed.
 - **`pr` edge cases.** `pr diff 1 <path>` failed; `pr merge --rebase` refused an orphan branch as "a merge commit"; `pr merge -d` failed after merging when the base was checked out in another worktree; a re-run after a killed `pr merge` made an empty squash commit or stopped on a conflict with its own commits; and `pr list` rewrote `prs.json` on every run. All fixed.
 
+### Fixed by testing against the lab repository
+
+Each earlier report was replayed against `gitdrop-lab` and fresh clones of it; these were confirmed and fixed, each with a test that fails on the code before the fix.
+
+- **A future-dated commit could be published early.** A commit of yours on another remote-tracking branch (a stale ref of a deleted branch, another remote's, the fetch URL's when the push URL differs) or below a 1000-commit queue went out unchecked when push moved a branch. Push now waits while any of your commits the destination branch lacks is dated later.
+- **Pushes went to the wrong branch.** With a tag named like a branch, the branch became `heads/<name>`, and `push --all` created `refs/heads/heads/<name>`. `push --all` (and the timer) pushed into a branch's upstream instead of its own name, as `git push --all` does; under `push.default=upstream`, feature work landed on `main`. `push --merge` merged a local branch named `origin/main` instead of the remote one.
+- **`pr merge -d` could lose work.** With `branch.<base>.mergeOptions=--squash`, the base never moved, yet the pull request was marked merged and its branch deleted. And a branch that gained commits during the merge was deleted with them. Both fixed.
+- **Limits were exceeded.** A commit at 23:59:59 could roll into tomorrow and put it over its limit. Two concurrent squash merges took the same slot. `commit --amend --date` made a forced commit count, refused a fixup on a full day, and could date a merge before its second parent.
+- **Plain Git ran past a full day.** `gitdrop -C <repo> ci`, `-c alias.x=commit`, an alias of an alias, and `help.autocorrect` in the `-C` repository each made a plain `git commit`; `revert -` and `cherry-pick -` ran as plain Git. All refused or scheduled now. `revert` also refuses a detached HEAD and a shallow clone, as `commit` does.
+- **Smaller fixes.** An explicit push of a branch behind its remote fails, as with Git; a push gitdrop could never see land (a custom fetch destination) is refused; `push --keep-remote` twice in one second works; `merge -m -` is dated correctly; a squash moved to a later day says so; and the queued line, an invalid `GITDROP_NOW`, a skipped DST time and `uninstall` from a worktree all say what really happened.
+
 ### Known limits
 
 - **The hook is a safety net, not enforcement.** `git push --no-verify`, another clone, another machine or a client without hooks can push early.
@@ -119,12 +130,16 @@ A second review round, plus a timing run on a large repository, found:
 - **`cherry-pick --continue` keeps the tip's date.** After a stopped pick of several commits, the remaining copies are not re-dated if they are out of order among themselves.
 - **`pr diff` option values.** An option whose value is the next argument goes after the number or takes `=` (`--diff-filter=M`).
 - **Big repositories.** Every branch with commits the remote lacks costs one history walk per command; a commit-graph (`git maintenance start`) makes it about three times faster.
+- **Copies still count.** An amended commit's original still counts while another branch has it, as both would be published.
+- **Remembered commits and time zones.** A commit pushed and then removed from the remote is remembered by its second only; after a zone change it can fall on another day.
+- **The timer trusts the last fetch.** With a push URL that differs from the fetch URL, it can create a branch the push URL lacks.
 - **Contribution graphs are not promised.** GitHub applies its own rules (email association, default branch, forks), so gitdrop cannot promise how commits show there.
 
 ### Verification
 
 - **Git as the judge.** `TestGitCompat` runs 195 scenarios as `git` and as `gitdrop` and compares them, commits by content and identity. All pass locally, and the 67 remote ones, pull requests merged by GitHub included, pass against a GitHub repository (again on 2026-12-25, after the second review round). [COMMANDS.md](COMMANDS.md) lists the scenarios behind each command.
-- **Tests.** Unit tests, plus 95 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`. Statement coverage was 88.6% across all packages on 2026-12-25 (86.8% the day before), and 100% in `internal/schedule`. The Git-compatibility and random-history tests now pass in coverage runs too; they used to fail there on a warning from Go.
+- **After the lab round (2026-12-30).** The 67 remote compatibility scenarios pass against `gitdrop-lab`; the fixed reports were replayed live there and behave; `go test -race ./...` passes; six new random-history seeds (2001–2006, 250 steps) pass.
+- **Tests.** Unit tests, plus 115 testscript scenarios against real temporary repositories and bare remotes. All pass under `go test -race`. Statement coverage was 88.6% across all packages on 2026-12-25 (86.8% the day before), and 100% in `internal/schedule`. The Git-compatibility and random-history tests now pass in coverage runs too; they used to fail there on a warning from Go.
 - **Commit options fuzzed against Git.** `FuzzParseCommitAgreesWithGit` runs random `commit` command lines (exact, abbreviated and negated options, values that look like options) through gitdrop's parser and through `git commit`, and fails when they disagree on whether a commit is made, amends, or is a fixup. About 30,000 lines found one difference (`-z`), now fixed; 60,000 more on 2026-12-25 after the wrapper and commit fixes, and 19,000 after the second review round, found none.
 - **Random-history test.** It drives commits, amends, rebases, merges, resets, pushes and remote divergence against an independent model of the rules. Each seed uses its own time zones. A run of 64 seeds × 200 steps on 2026-12-25 found one bug (commits already on the remote shown as outgoing, decision 74); after the fix, all 64 passed, and they passed again after each of the two review rounds. One sample seed made 759 rule checks, 5 teammate pushes and 4 divergence resolutions.
 - **Concurrency tests.** Six worktrees commit at once and never exceed the shared limit (5 runs out of 5). Eight commands starting at once in each of five new repositories agree on one ID per repository.

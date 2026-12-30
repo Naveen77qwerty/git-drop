@@ -1,0 +1,33 @@
+# commit --amend --date moved HEAD as a plain new commit. A forced commit
+# then counted (force --help: "never counts ... even after an amend"), a
+# fixup was refused on a full day, and a merge was dated before its second
+# parent. A forced commit stays forced and a fixup stays a fixup, so
+# neither takes a slot; a merge is refused, as when concluding one.
+
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec gitdrop limit 1
+exec gitdrop commit -q --allow-empty --date 2026-12-25 --at 09:00 -m counted
+
+exec gitdrop force -q --allow-empty -m forced1
+exec gitdrop commit --amend --no-edit --allow-empty --date 2026-12-25 --at 10:00
+stderr 'forced'
+exec gitdrop queue --explain 2026-12-25
+stdout '1 of 1 counted'
+stdout 'forced1  \(forced: not counted\)'
+
+exec gitdrop commit -q --allow-empty --fixup=HEAD
+exec gitdrop commit --amend --no-edit --allow-empty --date 2026-12-25 --at 11:00
+exec gitdrop queue --explain 2026-12-25
+stdout '1 of 1 counted'
+stdout 'fixup! forced1  \(fixup/squash/amend: not counted\)'
+
+exec git switch -qc side HEAD~2
+exec gitdrop commit -q --allow-empty --date 2026-12-31 --at 12:00 -m side1
+exec git switch -q main
+exec gitdrop merge -q --no-edit side
+! exec gitdrop commit --amend --no-edit --date 2026-12-26 --at 12:00
+stderr 'merge commit'
+exec git log -1 --format=%ad --date=iso-strict
+stdout '^2026-12-31T12:00:01Z$'

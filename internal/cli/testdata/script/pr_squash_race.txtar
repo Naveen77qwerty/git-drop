@@ -1,0 +1,44 @@
+# A squash merge picked its slot, let go of the state lock, and only then
+# made its commit and moved the base. A second squash in that window (here
+# started by a hook as the first moves its base) saw the slot free: both
+# got the same second and the day went over its limit. The slot is now
+# reserved until the commit is on the base.
+
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec gitdrop limit 1
+exec git branch b1
+exec git branch b2
+exec git switch -qc f1
+edit 1.txt 1
+exec git add 1.txt
+exec gitdrop force -q -m f1
+exec gitdrop pr create --head f1 --base b1 -t pr1
+exec git switch -qc f2 main
+edit 2.txt 2
+exec git add 2.txt
+exec gitdrop force -q -m f2
+exec gitdrop pr create --head f2 --base b2 -t pr2
+exec git switch -q main
+
+cp $WORK/reference-transaction .git/hooks/reference-transaction
+chmod 755 .git/hooks/reference-transaction
+exec gitdrop pr merge 1 --squash
+exists $WORK/hook-ran
+exec git log -1 --format=%at b1
+cp stdout $WORK/at1
+exec git log -1 --format=%at b2
+! cmp stdout $WORK/at1
+exec gitdrop queue --explain 2026-12-22
+stdout '1 of 1 counted'
+
+-- reference-transaction --
+#!/bin/sh
+# As the first squash moves b1, merge pull request #2 in another process.
+[ "$1" = prepared ] || exit 0
+grep -q ' refs/heads/b1$' || exit 0
+[ -e "$WORK/hook-ran" ] && exit 0
+touch "$WORK/hook-ran"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+gitdrop pr merge 2 --squash > "$WORK/second.out" 2>&1

@@ -146,6 +146,13 @@ func TestBranchesAndContainment(t *testing.T) {
 		t.Errorf("with remote.pushDefault, side pushes to %q (%v), want origin", got[1].PushRemote, err)
 	}
 
+	// A tag with a branch's name makes %(refname:short) say heads/side;
+	// the branch is still side.
+	r.Git("tag", "side")
+	if got, err := Branches(bg, NewRunner(), r.Dir); err != nil || got[1].Name != "side" {
+		t.Errorf("with a tag named side, the branch is named %q (%v), want side", got[1].Name, err)
+	}
+
 	if ok, err := IsAncestor(bg, NewRunner(), r.Dir, pushed, local); !ok || err != nil {
 		t.Errorf("IsAncestor(pushed, local) = %v, %v", ok, err)
 	}
@@ -222,5 +229,32 @@ func TestWorktreesAndDefaultBranch(t *testing.T) {
 	r.Git("remote", "set-head", "origin", "-d")
 	if got := DefaultBranch(bg, run, r.Dir, "", "fallback"); got != "fallback" {
 		t.Errorf("DefaultBranch without candidates = %q", got)
+	}
+}
+
+// FetchDests says where a remote branch is fetched to; gitdrop needs
+// refs/remotes/<remote>/<branch> among them.
+func TestFetchDests(t *testing.T) {
+	r, _ := withBareRemote(t)
+	cases := []struct {
+		specs []string
+		ref   string
+		want  []string
+	}{
+		{[]string{"+refs/heads/*:refs/remotes/origin/*"}, "refs/heads/main", []string{"refs/remotes/origin/main"}},
+		{[]string{"+refs/heads/main:refs/remotes/origin/main"}, "refs/heads/feat", nil},
+		{[]string{"+refs/heads/*:refs/remotes/myorigin/*"}, "refs/heads/main", []string{"refs/remotes/myorigin/main"}},
+		{[]string{"+refs/heads/main:refs/remotes/origin/other"}, "refs/heads/main", []string{"refs/remotes/origin/other"}},
+		{[]string{"+refs/heads/feat/*:refs/remotes/origin/feat/*"}, "refs/heads/feat/x", []string{"refs/remotes/origin/feat/x"}},
+		{[]string{"refs/heads/main"}, "refs/heads/main", nil}, // FETCH_HEAD only
+	}
+	for _, tc := range cases {
+		r.Git("config", "--unset-all", "remote.origin.fetch")
+		for _, sp := range tc.specs {
+			r.Git("config", "--add", "remote.origin.fetch", sp)
+		}
+		if got, err := FetchDests(bg, NewRunner(), r.Dir, "origin", tc.ref); !reflect.DeepEqual(got, tc.want) || err != nil {
+			t.Errorf("FetchDests(%v, %s) = %v, %v; want %v", tc.specs, tc.ref, got, err, tc.want)
+		}
 	}
 }

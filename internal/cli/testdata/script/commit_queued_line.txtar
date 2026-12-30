@@ -1,0 +1,27 @@
+# The "queued" line says how the commit counts, and must agree with
+# queue --explain: a fixup whose subject a commit-msg hook removed is
+# recorded as forced, and a commit by another author does not count.
+
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec gitdrop commit -q --allow-empty -m c1
+cp $WORK/commit-msg .git/hooks/commit-msg
+chmod 755 .git/hooks/commit-msg
+exec gitdrop commit -q --allow-empty --fixup=HEAD
+stderr 'queued for .* \(forced: does not count\)$'
+exec gitdrop queue --explain 2026-12-22
+stdout 'forced: not counted'
+rm .git/hooks/commit-msg
+
+env GIT_AUTHOR_EMAIL=other@example.com
+gitat 2026-12-02T09:00:00Z commit -q --allow-empty -m 'by other'
+env GIT_AUTHOR_EMAIL=dev@example.com
+exec gitdrop commit --amend --no-edit --allow-empty --date 2026-12-25 --at 10:00
+stderr 'queued for 2026-12-25 10:00 UTC \(another author: does not count\)$'
+exec gitdrop queue --explain 2026-12-25
+stdout '0 of 20 counted'
+
+-- commit-msg --
+#!/bin/sh
+sed -i 's/^fixup! //' "$1"

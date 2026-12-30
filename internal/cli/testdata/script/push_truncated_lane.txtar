@@ -1,0 +1,19 @@
+# A lane reads at most the newest 1000 outgoing commits. With a commit of
+# yours dated later below 1000 due ones, the lane missed it and push sent
+# all 1001 (without the pre-push hook, nothing else stopped it). It waits.
+
+exec git init -q --bare remote.git
+exec git init -q repo
+cd repo
+gitat 2026-12-01T09:00:00Z commit -q --allow-empty -m base
+exec git remote add origin $WORK/remote.git
+exec git push -q -u origin main
+gitat 2026-12-30T09:00:00Z commit -q --allow-empty -m future
+env GIT_AUTHOR_DATE=2026-12-20T09:00:00Z GIT_COMMITTER_DATE=2026-12-20T09:00:00Z
+exec sh -c 'i=0; while [ $i -lt 1000 ]; do git commit -q --allow-empty -m c$i; i=$((i+1)); done'
+env GIT_AUTHOR_DATE= GIT_COMMITTER_DATE=
+
+exec gitdrop push
+stdout '^main: nothing ready yet; 1 commit waits, next at 2026-12-30 09:00 UTC$'
+exec git --git-dir=$WORK/remote.git log -1 --format=%s main
+stdout '^base$'

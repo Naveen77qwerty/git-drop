@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,6 +90,11 @@ func TestDSTGapSlotsAreSkippedAndExplicitTimesRefused(t *testing.T) {
 	_, err := Allocate(CommitRequest{RepositoryID: "r", Now: now, Date: &gap, At: &at}, nil, p)
 	if !errors.Is(err, ErrNoSuchTime) {
 		t.Errorf("02:30 on the gap day: err = %v, want ErrNoSuchTime", err)
+	}
+	at = 2*time.Hour + 59*time.Minute + 59*time.Second
+	_, err = Allocate(CommitRequest{RepositoryID: "r", Now: now, Date: &gap, At: &at}, nil, p)
+	if err == nil || !strings.Contains(err.Error(), "2027-03-14 02:59:59 does not exist") {
+		t.Errorf("02:59:59 on the gap day: err = %v, want it named with its seconds", err)
 	}
 }
 

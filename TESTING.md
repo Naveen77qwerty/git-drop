@@ -258,3 +258,10 @@ State lives in `~/.local/state/gitdrop/` (`registry.json`, and
 - In a big repository, every branch with commits the remote lacks costs one
   history walk per command; `git maintenance start` keeps a commit-graph that
   makes it about three times faster.
+- An amended commit's original still counts while another branch has it.
+- A commit pushed and then removed from the remote is remembered by its second
+  only, so after a time-zone change it can fall on another day.
+- The timer trusts the last fetch: with a push URL that differs from the fetch
+  URL, it can create a branch the push URL lacks.
+- A failed `gitdrop force` can take a plain commit made in the very same
+  second.

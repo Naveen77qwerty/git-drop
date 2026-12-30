@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -39,8 +40,8 @@ func ConfigUnsetLocal(ctx context.Context, runner *Runner, dir, key string) erro
 
 // ConfigMatching returns every key matching the extended regular expression
 // pattern, with its last value.
-func ConfigMatching(ctx context.Context, runner *Runner, dir, pattern string) (map[string]string, error) {
-	res, err := runner.Run(ctx, dir, "config", "--null", "--get-regexp", pattern)
+func ConfigMatching(ctx context.Context, runner *Runner, dir, pattern string, global ...string) (map[string]string, error) {
+	res, err := runner.Run(ctx, dir, append(slices.Clip(global), "config", "--null", "--get-regexp", pattern)...)
 	if exitCode(err) == 1 {
 		return map[string]string{}, nil
 	}
@@ -117,7 +118,7 @@ type Branch struct {
 // Branches lists local branches in ref order, with upstream information read
 // locally (nothing contacts a remote).
 func Branches(ctx context.Context, runner *Runner, dir string) ([]Branch, error) {
-	const format = "%(refname:short)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)"
+	const format = "%(refname:lstrip=2)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)"
 	res, err := runner.Run(ctx, dir, "for-each-ref", "--format="+format, "refs/heads/")
 	if err != nil {
 		return nil, err

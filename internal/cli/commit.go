@@ -109,22 +109,39 @@ func runCommit(cmd *cobra.Command, opts Options, args []string, force bool) erro
 		return ExitStatus(code)
 	}
 
-	kind, reason := state.KindCommit, ""
-	switch {
-	case force:
-		kind = state.KindForce
-	case p.Fixup:
-		kind = state.KindFixup
-	}
-	req := schedule.CommitRequest{RepositoryID: s.id, Now: s.now, Date: p.Date, At: p.At, Force: force || p.Fixup}
+	fixup := p.Fixup
 	var exclude []state.Key
 	if p.Amend {
 		// Moving HEAD to another time: it replaces HEAD, so it builds on
 		// HEAD's parent and HEAD itself must not count against the new day.
-		req.NotBefore = s.floorAfter("HEAD^")
-		if c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, "HEAD"); err == nil {
-			exclude = append(exclude, queue.KeyOf(c))
+		// It stays what it was: a forced commit stays forced and a fixup
+		// a fixup, so neither takes a slot.
+		head, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, "HEAD")
+		if err != nil {
+			return GitError("cannot read HEAD", err)
 		}
+		if len(head.Parents) > 1 {
+			return WithHint(UnsupportedError("--date and --at do not apply to a merge commit: it never counts, and it is dated after both sides"),
+				"amend it without them: `gitdrop commit --amend`")
+		}
+		exclude = append(exclude, queue.KeyOf(head))
+		fixup = fixup || queue.Exempt(head.Subject)
+		if !force {
+			if force, err = s.wasForced(head.ID); err != nil {
+				return err
+			}
+		}
+	}
+	kind, reason := state.KindCommit, ""
+	switch {
+	case force:
+		kind = state.KindForce
+	case fixup:
+		kind = state.KindFixup
+	}
+	req := schedule.CommitRequest{RepositoryID: s.id, Now: s.now, Date: p.Date, At: p.At, Force: force || fixup}
+	if p.Amend {
+		req.NotBefore = s.floorAfter("HEAD^")
 		reason = "moved with --amend"
 	} else {
 		req.NotBefore = s.floorAfter("HEAD")
@@ -328,9 +345,23 @@ func scheduledCommit(s *session, sc scheduled) error {
 		return err
 	}
 	if final.State == state.EntryQueued {
-		fmt.Fprintf(s.opts.Err, "gitdrop: #%d queued for %s (%s)\n", final.Seq, s.fmtTime(final.ScheduledAt), s.describe(alloc, sc))
+		fmt.Fprintf(s.opts.Err, "gitdrop: #%d queued for %s (%s)\n", final.Seq, s.fmtTime(final.ScheduledAt), s.describe(alloc, sc, final, email))
 	}
 	return ExitStatus(code)
+}
+
+// wasForced reports whether commit is queued as made with gitdrop force.
+func (s *session) wasForced(commit string) (bool, error) {
+	forced := false
+	err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		for _, e := range q.Entries {
+			if e.State == state.EntryQueued && e.CommitID == commit && (e.Forced || e.Kind == state.KindForce) {
+				forced = true
+			}
+		}
+		return nil
+	})
+	return forced, err
 }
 
 // supersede drops the queue entry of a commit an amend replaced.
@@ -370,10 +401,16 @@ func findSeq(q state.Queue, seq int64) int {
 	return -1
 }
 
-func (s *session) describe(a schedule.Allocation, sc scheduled) string {
+// describe says how the commit recorded as e counts, as queue --explain
+// will; email is the user's.
+func (s *session) describe(a schedule.Allocation, sc scheduled, e state.Entry, email string) string {
 	u := a.Usage
 	day := u.Date.Format("2006-01-02")
 	switch {
+	case e.Key.Email != "" && !strings.EqualFold(e.Key.Email, email):
+		return "another author: does not count"
+	case sc.kind == state.KindFixup && e.Forced:
+		return "forced: does not count" // its subject no longer marks a fixup
 	case sc.kind == state.KindFixup:
 		return "fixup: does not count"
 	case sc.forced && a.Bypassed:

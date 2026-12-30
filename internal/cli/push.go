@@ -242,12 +242,12 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 				// remote branch, so they look outgoing; the timer must not
 				// re-create the branch the remote deleted.
 				fmt.Fprintf(f.say(s), "%s: %s/%s is gone (deleted on the remote); not pushed\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
-			case f.allDue && l.Remote != "" && l.Base == "":
+			case f.allDue && l.Remote != "" && !tracked(s, l.Remote, l.Branch.Name):
 				// Only an explicit push creates a remote branch: the timer must
 				// not publish a new branch, or re-create a fork branch that was
 				// deleted after its merge (Gone covers only the upstream).
 				// shortcut: trusts the last fetch, so a branch deleted on the remote but not yet pruned here is re-created; ask the remote (git ls-remote) if that is reported.
-				fmt.Fprintf(f.say(s), "%s: %s/%s does not exist yet; not pushed (run gitdrop push to create it)\n", l.Branch.Name, l.Remote, trimHeads(l.RemoteRef))
+				fmt.Fprintf(f.say(s), "%s: %s/%s does not exist yet; not pushed (run gitdrop push to create it)\n", l.Branch.Name, l.Remote, l.Branch.Name)
 			case f.allDue && l.Remote != "" && pushRefspecs(s, l.Remote):
 				// remote.<name>.push sends pushes elsewhere (Gerrit's
 				// refs/for/main, a review step); the timer pushes straight
@@ -326,9 +326,10 @@ func pushRepo(s *session, f pushFlags, args []string) error {
 		}
 	}
 	failed := 0
-	// push.default=current pushes to the branch of the same name, as a
-	// named branch goes, whatever the upstream.
-	named := !f.all && (len(args) > 1 || mode == "current")
+	// --all (as git push --all) and push.default=current push to the
+	// branch of the same name, as a named branch goes, whatever the
+	// upstream.
+	named := f.all || len(args) > 1 || mode == "current"
 	for _, l := range lanes {
 		if code, err := pushLane(s, l, remote, named, f); err != nil || code != 0 {
 			if err != nil {
@@ -460,6 +461,29 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 		return 1, WithHint(SafetyError(fmt.Sprintf("%s: %s/%s has commits that %s does not; nothing pushed",
 			l.Branch.Name, remote, trimHeads(dest), l.Branch.Name)), divergeHint)
 	}
+	if target != "" {
+		// The lane holds only the commits on no remote-tracking branch, so
+		// a commit of yours on another one (a stale ref of a branch the
+		// remote deleted, another remote's) was carried out with target
+		// unchecked: dest does not have it, and this push publishes it.
+		late, err := laterOwnCommits(s, remote, dest, target)
+		if err != nil {
+			return 1, err
+		}
+		if len(late) > 0 {
+			next := late[0].Latest()
+			for _, c := range late {
+				next = later(next, c.Latest())
+			}
+			fmt.Fprintf(out, "%s: nothing ready yet; %s, next at %s\n", l.Branch.Name, plural(len(late), "commit waits", "commits wait"), s.fmtTime(next))
+			return 0, nil
+		}
+	}
+	if target == "" && len(l.Commits) == 0 && !f.all && remoteAhead(s, remote, dest, l.Branch.Tip) {
+		// As git push, which rejects it as a non-fast-forward.
+		return 1, WithHint(SafetyError(fmt.Sprintf("%s: %s/%s has commits that %s does not; nothing pushed",
+			l.Branch.Name, remote, trimHeads(dest), l.Branch.Name)), "bring them in first: gitdrop pull")
+	}
 	if target == "" {
 		if len(waiting) == 0 {
 			fmt.Fprintf(out, "%s: nothing to push\n", l.Branch.Name)
@@ -502,6 +526,40 @@ func pushLane(s *session, l queue.Lane, remote string, named bool, f pushFlags) 
 	return 0, nil
 }
 
+// laterOwnCommits returns the user's commits (authored or committed by
+// them, after .mailmap) that pushing target to remote's dest would add to
+// it, as last fetched, and that are dated later than now. Without a
+// remote-tracking ref for dest, the remote's other branches count as having
+// what they have. Someone else's commit dated later is theirs to publish.
+func laterOwnCommits(s *session, remote, dest, target string) ([]git.Commit, error) {
+	email, err := s.email()
+	if err != nil {
+		return nil, err
+	}
+	not := []string{"--remotes=" + remote}
+	if id, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/remotes/"+remote+"/"+trimHeads(dest)); err == nil {
+		not = []string{id}
+	}
+	commits, err := git.Log(s.ctx, s.opts.Git, s.repo.Root, append([]string{target, "--not"}, not...)...)
+	if err != nil {
+		return nil, GitError("cannot list the commits being pushed", err)
+	}
+	var late []git.Commit
+	for _, c := range commits {
+		mine := strings.EqualFold(c.MappedEmail, email) || strings.EqualFold(c.MappedCommitterEmail, email)
+		if mine && c.Latest().After(s.now) {
+			late = append(late, c)
+		}
+	}
+	return late, nil
+}
+
+// tracked reports whether remote has branch, as last fetched.
+func tracked(s *session, remote, branch string) bool {
+	_, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/remotes/"+remote+"/"+branch)
+	return err == nil
+}
+
 // pushRefspecs reports whether remote has remote.<name>.push refspecs, or
 // they cannot be read.
 func pushRefspecs(s *session, remote string) bool {
@@ -518,6 +576,17 @@ func remoteBehind(s *session, remote, dest, tip string) bool {
 	}
 	ok, err := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, id, tip)
 	return id != tip && err == nil && ok
+}
+
+// remoteAhead reports whether remote's dest, as last fetched, has commits
+// beyond tip: tip is behind it.
+func remoteAhead(s *session, remote, dest, tip string) bool {
+	id, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/remotes/"+remote+"/"+trimHeads(dest))
+	if err != nil || id == tip {
+		return false
+	}
+	ok, err := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, tip, id)
+	return err == nil && ok
 }
 
 // pushAllDue pushes every lane of every registered repository.
@@ -737,14 +806,28 @@ func checkUpstreamName(s *session, l queue.Lane, dest string) error {
 // other branch would stay outgoing, and every later push would report them
 // pushed again.
 func checkFetched(s *session, l queue.Lane, dest string) error {
-	ok, err := git.Fetches(s.ctx, s.opts.Git, s.repo.Root, l.Remote, dest)
+	dsts, err := git.FetchDests(s.ctx, s.opts.Git, s.repo.Root, l.Remote, dest)
 	if err != nil {
 		return GitError("cannot read remote."+l.Remote+".fetch", err)
 	}
-	if ok {
-		return nil
-	}
 	r, name := l.Remote, trimHeads(dest)
+	// gitdrop reads refs/remotes/<remote>/<branch>; fetched (or tracked as
+	// the upstream) only elsewhere, it would never see the push land, and
+	// the commits would look outgoing forever.
+	want := "refs/remotes/" + r + "/" + name
+	elsewhere := ""
+	switch {
+	case l.Branch.Remote == r && l.Branch.RemoteRef == dest && l.Branch.TrackingRef != "" && l.Branch.TrackingRef != want:
+		elsewhere = l.Branch.TrackingRef
+	case slices.Contains(dsts, want):
+		return nil
+	case len(dsts) > 0:
+		elsewhere = dsts[0]
+	}
+	if elsewhere != "" {
+		return WithHint(SafetyError(fmt.Sprintf("%s: this clone fetches %s/%s into %s, not %s, so gitdrop could not tell what reached it; nothing pushed", l.Branch.Name, r, name, elsewhere, want)),
+			fmt.Sprintf("fetch it there: git config remote.%s.fetch '+refs/heads/*:refs/remotes/%s/*', then git fetch %s", r, r, r))
+	}
 	return WithHint(SafetyError(fmt.Sprintf("%s: this clone does not fetch %s/%s, so gitdrop could not tell what reached it; nothing pushed", l.Branch.Name, r, name)),
 		fmt.Sprintf("add it to remote.%s.fetch: git remote set-branches --add %s %s, then push again (if %s already has %s, git fetch %s first)", r, r, name, r, name, r))
 }

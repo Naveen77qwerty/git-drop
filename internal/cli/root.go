@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/Naveen77qwerty/git-drop/internal/config"
@@ -60,12 +61,17 @@ func (o Options) withDefaults() Options {
 		o.Env = os.LookupEnv
 	}
 	if o.Now == nil {
-		env := o.Env
+		env, errw := o.Env, o.Err
+		var warn sync.Once
 		o.Now = func() time.Time {
 			if v, ok := env("GITDROP_NOW"); ok && v != "" {
-				if t, err := time.Parse(time.RFC3339, v); err == nil {
+				t, err := time.Parse(time.RFC3339, v)
+				if err == nil {
 					return t
 				}
+				warn.Do(func() {
+					fmt.Fprintf(errw, "gitdrop: GITDROP_NOW=%q is not an RFC 3339 time (2026-12-22T10:00:00Z); using the real clock\n", v)
+				})
 			}
 			return time.Now()
 		}

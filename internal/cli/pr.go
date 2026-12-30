@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -603,6 +604,8 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 	}
 
 	var newTip string
+	var slot reservation // a squash's slot, held until its commit is on the base
+	defer slot.release(s)
 	kind := state.KindMerge
 	if merged, _ := git.IsAncestor(s.ctx, s.opts.Git, s.repo.Root, headTip, baseTip); merged {
 		newTip = baseTip // already in the base: just record it
@@ -612,7 +615,7 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 			newTip, err = prMergeCommit(s, pr, baseTip, headTip, message)
 		case "squash":
 			kind = state.KindSquash
-			newTip, err = prSquash(s, pr, baseTip, headTip, message)
+			newTip, err = prSquash(s, pr, baseTip, headTip, message, &slot)
 		case "rebase":
 			kind = state.KindRebase
 			newTip, err = prRebase(s, pr, baseTip, headTip)
@@ -629,7 +632,11 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 	if err != nil {
 		return err
 	}
-	if err := s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+	if err := s.withQueue(func(st *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		// The squash's reservation becomes its commit's entry.
+		if err := slot.end(s, st, q, newTip); err != nil {
+			return err
+		}
 		if newTip != baseTip {
 			if err := s.claimNew(q, pr.Base, baseTip, newTip, kind == state.KindMerge); err != nil {
 				return err
@@ -655,9 +662,13 @@ func mergePR(w io.Writer, s *session, n int, method, message string, deleteBranc
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Merged pull request #%d into %s as %s (%s)\n", n, pr.Base, short(newTip), method)
+	note := ""
+	if !slot.moved.IsZero() {
+		note = fmt.Sprintf(", scheduled for %s: today is full", s.fmtTime(slot.moved))
+	}
+	fmt.Fprintf(w, "Merged pull request #%d into %s as %s (%s)%s\n", n, pr.Base, short(newTip), method, note)
 	if deleteBranch {
-		return deletePRBranch(w, s, pr)
+		return deletePRBranch(w, s, pr, headTip)
 	}
 	return nil
 }
@@ -686,7 +697,7 @@ func prMergeCommit(s *session, pr state.PR, baseTip, headTip, message string) (s
 	return id, nil
 }
 
-func prSquash(s *session, pr state.PR, baseTip, headTip, message string) (string, error) {
+func prSquash(s *session, pr state.PR, baseTip, headTip, message string, hold *reservation) (string, error) {
 	res, err := git.MergeTree(s.ctx, s.opts.Git, s.repo.Root, "", baseTip, headTip)
 	if err != nil {
 		return "", GitError("cannot compute the merge", err)
@@ -713,9 +724,15 @@ func prSquash(s *session, pr state.PR, baseTip, headTip, message string) (string
 		}
 		message = strings.TrimRight(b.String(), "\n")
 	}
-	// The squashed commit is new work: it takes a slot like gitdrop commit.
+	// The squashed commit is new work: it takes a slot like gitdrop commit,
+	// reserved (as gitdrop commit does) until the commit is on the base, so
+	// another command does not take it meanwhile.
+	email, err := s.email()
+	if err != nil {
+		return "", err
+	}
 	var slot time.Time
-	err = s.withQueue(func(_ *state.Store, q *state.Queue, _ queue.Snapshot) error {
+	err = s.withQueue(func(st *state.Store, q *state.Queue, _ queue.Snapshot) error {
 		items, err := s.usage(*q)
 		if err != nil {
 			return err
@@ -725,6 +742,20 @@ func prSquash(s *session, pr state.PR, baseTip, headTip, message string) (string
 			return scheduleError(err)
 		}
 		slot = a.ScheduledAt
+		e := q.Append(state.Entry{
+			Kind: state.KindSquash, State: state.EntryReserved, Branch: pr.Base,
+			Key:         state.Key{Email: strings.ToLower(email), AuthorUnix: slot.Unix()},
+			ScheduledAt: slot, Reason: string(a.Reason), PR: pr.Number,
+			PID: os.Getpid(), CreatedAt: s.now, UpdatedAt: s.now,
+		})
+		f, err := st.HoldReservation(s.id, e.Seq)
+		if err != nil {
+			return StateError("cannot lock the reservation", err)
+		}
+		hold.seq, hold.hold = e.Seq, f
+		if a.Reason == schedule.ReasonOverflow {
+			hold.moved = slot
+		}
 		return nil
 	})
 	if err != nil {
@@ -735,6 +766,53 @@ func prSquash(s *session, pr state.PR, baseTip, headTip, message string) (string
 		return "", GitError("cannot create the squashed commit", err)
 	}
 	return id, nil
+}
+
+// reservation is a slot reserved in the queue, with the lock that tells
+// other processes it is still in use.
+type reservation struct {
+	seq  int64
+	hold *os.File
+	// moved is the slot when today was full and it went to a later day.
+	moved time.Time
+}
+
+// end releases the reservation within a queue update. With commit, the
+// reserved entry becomes that commit's (unless the queue already holds it);
+// without, it is canceled.
+func (r *reservation) end(s *session, st *state.Store, q *state.Queue, commit string) error {
+	if r.hold == nil {
+		return nil
+	}
+	st.DropReservation(s.id, r.seq, r.hold)
+	r.hold = nil
+	i := findSeq(*q, r.seq)
+	if i < 0 || q.Entries[i].State != state.EntryReserved {
+		return nil
+	}
+	e := &q.Entries[i]
+	e.State, e.PID, e.UpdatedAt = state.EntryCanceled, 0, s.now
+	if commit == "" || slices.ContainsFunc(q.Entries, func(o state.Entry) bool { return o.State == state.EntryQueued && o.CommitID == commit }) {
+		return nil
+	}
+	c, err := git.ReadCommit(s.ctx, s.opts.Git, s.repo.Root, commit)
+	if err != nil {
+		return GitError("cannot read the squashed commit", err)
+	}
+	e.State, e.CommitID, e.Key, e.ScheduledAt = state.EntryQueued, c.ID, queue.KeyOf(c), c.Latest().UTC()
+	return nil
+}
+
+// release ends the reservation if it is still held (the merge failed).
+func (r *reservation) release(s *session) {
+	if r.hold == nil {
+		return
+	}
+	if err := s.withQueue(func(st *state.Store, q *state.Queue, _ queue.Snapshot) error {
+		return r.end(s, st, q, "")
+	}); err != nil {
+		s.locked(func(st *state.Store) error { st.DropReservation(s.id, r.seq, r.hold); return nil })
+	}
 }
 
 func prRebase(s *session, pr state.PR, baseTip, headTip string) (string, error) {
@@ -803,7 +881,9 @@ func advanceBranch(s *session, branch, old, new string, pr int) error {
 		if wt.Branch != branch {
 			continue
 		}
-		if _, err := s.opts.Git.Run(s.ctx, wt.Path, "merge", "--ff-only", "--quiet", new); err != nil {
+		// --no-squash --commit override branch.<name>.mergeOptions, with
+		// which Git would only stage the change and leave the branch put.
+		if _, err := s.opts.Git.Run(s.ctx, wt.Path, "merge", "--ff-only", "--no-squash", "--commit", "--quiet", new); err != nil {
 			var ce *git.CommandError
 			detail := err.Error()
 			if errors.As(err, &ce) {
@@ -828,7 +908,14 @@ func advanceBranch(s *session, branch, old, new string, pr int) error {
 	return nil
 }
 
-func deletePRBranch(w io.Writer, s *session, pr state.PR) error {
+// deletePRBranch deletes the pull request's branch, unless it moved past
+// merged, the tip that was merged: its new commits are in no other branch.
+// shortcut: a commit made between this check and git branch -D is still lost.
+func deletePRBranch(w io.Writer, s *session, pr state.PR, merged string) error {
+	if cur, err := git.ResolveCommit(s.ctx, s.opts.Git, s.repo.Root, "refs/heads/"+pr.Head); err == nil && cur != merged {
+		fmt.Fprintf(w, "Kept branch %s: it gained commits since the merge started\n", pr.Head)
+		return nil
+	}
 	wts, err := git.Worktrees(s.ctx, s.opts.Git, s.repo.Root)
 	if err != nil {
 		return GitError("cannot list working trees", err)
